@@ -1,6 +1,166 @@
-# CloudStream
+# CloudStream Native: desktop port for macOS and Windows
 
-**⚠️ Warning: By default, this app doesn't provide any video sources; you have to install extensions to add functionality to the app.**
+This repository is a native desktop port of [CloudStream](https://github.com/recloudstream/cloudstream)
+for **macOS** and **Windows**. It runs the same CloudStream extensions (`.cs3`) as the Android app,
+with a desktop interface and a built-in video player. It keeps upstream's full history and is
+licensed under [GPL-3.0](LICENSE), like upstream.
+
+> **Status: early.** Browsing, search, extensions and playback work. Library and bookmarks,
+> downloads and account sync are not ported yet (see [What works](#desktop_status)).
+
+**⚠️ The app provides no video sources by itself; you add them by installing extensions.**
+
+## Desktop port contents
++ [What the port adds](#desktop_adds)
++ [Using it on macOS](#desktop_mac)
++ [Using it on Windows](#desktop_windows)
++ [Adding extensions](#desktop_extensions)
++ [The player](#desktop_player)
++ [What works, and what doesn't yet](#desktop_status)
++ [Building from source](#desktop_build)
++ [Contributing](#desktop_contributing)
+
+<a id="desktop_adds"></a>
+
+## What the port adds
+
++ **Desktop app** (`desktopApp/`): Home (each provider's home page), Search (all providers at once),
+  title details with seasons, episodes and resume progress, Extensions, and Settings. Built with
+  Compose Multiplatform on the JVM, reusing upstream's shared code.
++ **Extension loader**: installs extensions from any CloudStream repository (URL, `cloudstreamrepo://`
+  link or short code), converts their Android code for the desktop once and caches it, with
+  install, update and delete. Extensions that need Android-only features show why they can't run.
++ **Android compatibility layer** (`androidShim/`): desktop stand-ins for the Android classes
+  extensions call.
++ **In-app player** on libVLC: source picker, subtitles with sync, audio tracks, speed, resize,
+  next episode, resume, and a preferred resolution (1080p by default).
++ **External players**: any source can be opened in VLC, IINA or mpv, or its link copied.
++ **App icon** matching the Android app, and installers for macOS (`.dmg`) and Windows (`.msi`).
+
+<a id="desktop_mac"></a>
+
+## Using it on macOS
+
+Requirements: a Mac with **Apple silicon** (M1 or newer). Java is bundled; you don't need
+to install it. Intel Macs: build from source on an Intel Mac for now.
+
+1. Install [VLC](https://www.videolan.org/vlc/) into `/Applications`. The in-app player uses it;
+   without VLC, videos open in an external player instead.
+2. Get `CloudStream-<version>.dmg`: from this repository's
+   [Releases](https://github.com/dasanik2001/CloudStreamNativePort/releases) once one is published,
+   or build it yourself with `./gradlew :desktopApp:packageDmg` (see [Building from source](#desktop_build)).
+3. Open the `.dmg` and drag **CloudStream** into **Applications**.
+4. The app isn't signed with an Apple Developer ID yet, so the first launch is blocked by
+   Gatekeeper. Either right-click **CloudStream** in Applications → **Open** → **Open**, or run:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/CloudStream.app
+   ```
+5. Add a repository and install extensions (see [Adding extensions](#desktop_extensions)).
+
+<a id="desktop_windows"></a>
+
+## Using it on Windows
+
+Requirements: Windows 10 or 11, 64-bit.
+
+1. Install **64-bit** [VLC](https://www.videolan.org/vlc/) for the in-app player.
+2. **Installer:** when a `.msi` is published under
+   [Releases](https://github.com/dasanik2001/CloudStreamNativePort/releases), run it. It isn't
+   code-signed yet, so SmartScreen shows "Windows protected your PC": click **More info** →
+   **Run anyway**. The installer bundles Java.
+3. **Until then, run from source:** install a 64-bit JDK 17 or newer (for example
+   [Eclipse Temurin](https://adoptium.net/)) and [Git](https://git-scm.com/), then in PowerShell:
+   ```powershell
+   git clone https://github.com/dasanik2001/CloudStreamNativePort.git
+   cd CloudStreamNativePort
+   .\gradlew.bat :desktopApp:run
+   ```
+   To build the installer yourself, see [Building from source](#desktop_build). The Windows build
+   hasn't been tested on a Windows machine yet; reports are welcome.
+
+<a id="desktop_extensions"></a>
+
+## Adding extensions
+
+1. Open **Extensions** → **Add repository**.
+2. Paste a repository URL (a `repo.json` link), a `cloudstreamrepo://` link or a short code. The
+   official repository is available as a one-click option.
+3. Open the repository and **Install** the extensions you want. Each shows **Active**, or the reason
+   it can't run on desktop.
+4. Go to **Home** or **Search**.
+
+App data (extensions, settings, watch progress) is stored in `~/.cloudstream-desktop`
+(`C:\Users\<you>\.cloudstream-desktop` on Windows).
+
+<a id="desktop_player"></a>
+
+## The player
+
++ Starts the best source once links load, and skips dead sources automatically.
++ **Preferred resolution** (default **1080p**, set in Settings): the Sources list shows only that
+  resolution, with chips to switch to others or All. Auto-play uses it first, then the nearest lower,
+  then higher resolutions.
++ **Sources** panel: switch source, **Open in VLC/IINA/mpv**, **Copy link**.
++ **Subtitles** from the extension, the video or a file, with sync delay; audio tracks; speed
+  0.25–2×; Fit/Zoom/Stretch; next episode; resume where you left off.
+
+| Key | Action |
+|---|---|
+| Space / K | Play or pause |
+| ← / → (J / L) | Back or forward 10 s |
+| ↑ / ↓ | Volume |
+| M | Mute |
+| F | Full screen |
+| Z / X | Subtitle delay −/+ 0.1 s |
+| R | Fit / Zoom / Stretch |
+| N | Next episode |
+| Esc | Back |
+
+<a id="desktop_status"></a>
+
+## What works, and what doesn't yet
+
+| Works | Not yet |
+|---|---|
+| Home, Search, Details, resume progress | Library and bookmarks |
+| Installing, updating, deleting extensions | Downloads |
+| In-app player and external players | Account sync (Simkl, AniList, MAL) |
+| macOS Apple silicon `.dmg` | Signed and notarized installers |
+| Windows `.msi` (build only, untested) | Extensions that need a WebView or Android UI |
+
+About 90% of the extensions tested (71 of 79) load on desktop.
+
+<a id="desktop_build"></a>
+
+## Building from source
+
+You need a JDK 17 or newer. No Android SDK is needed.
+
+```bash
+./gradlew :desktopApp:run                          # run the app
+./gradlew :androidShim:jvmTest :desktopApp:jvmTest # unit tests
+./gradlew :desktopApp:packageDmg                   # macOS installer (on a Mac)
+.\gradlew.bat :desktopApp:packageMsi               # Windows installer (on Windows, needs WiX 3)
+```
+
+Installers are built for the machine's own architecture and can't be cross-built. With a Homebrew
+JDK, add `-Pcompose.desktop.packaging.checkJdkVendor=false` when packaging. Details, smoke tests
+and architecture notes are in [`port/README.md`](port/README.md).
+
+<a id="desktop_contributing"></a>
+
+## Contributing
+
+Contributions go through pull requests from a fork; `main` doesn't accept direct pushes. See
+[CONTRIBUTING.md](CONTRIBUTING.md). Please report desktop issues in this repository, not upstream.
+
+---
+
+# Upstream CloudStream README
+
+The rest of this file is upstream's README for the Android app. Its links point to upstream.
+
+**⚠️ Warning (Android app): By default, this app doesn't provide any video sources; you have to install extensions to add functionality to the app.**
 <p align="left"><a href="https://github.com/recloudstream/cloudstream/releases/download/pre-release/app-prerelease-release.apk"><img src=".github/images/download-cloudstream-pre.png" alt="Download Cloudstream Pre-Release" width=430/></a></p>
 
 [![Discord](https://invidget.switchblade.xyz/5Hus6fM)](https://discord.gg/5Hus6fM)
@@ -61,7 +221,7 @@ Our documentation provides the steps to install and configure CloudStream for yo
 <a id="contributing"></a>
 
 ## Contributing:
-We **happily** accept any contributions to our project. To find out where you can start contributing towards the project, please look [at our issues tab](/cloudstream/issues)
+We **happily** accept any contributions to our project. To find out where you can start contributing towards the project, please look [at our issues tab](https://github.com/recloudstream/cloudstream/issues)
 
 
 
