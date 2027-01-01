@@ -5,6 +5,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import com.lagradost.cloudstream4.compose.HORIZONTAL_ASPECT_RATIO
@@ -76,11 +78,22 @@ fun CloudStreamThemeAppSettings(content: @Composable () -> Unit) {
     }
 }
 
+/** The Android launcher artwork, rendered by desktop-icons/README.md. Also set as the macOS Dock icon for `:desktopApp:run`. */
+private val appIconImage by lazy {
+    object {}.javaClass.getResourceAsStream("/cloudstream-icon.png")!!.use { javax.imageio.ImageIO.read(it) }
+}
+private val appIcon by lazy { androidx.compose.ui.graphics.painter.BitmapPainter(appIconImage.toComposeImageBitmap()) }
+
 fun main() = application {
+    val windowState = androidx.compose.ui.window.rememberWindowState(width = 1280.dp, height = 820.dp)
+    runCatching {
+        if (java.awt.Taskbar.isTaskbarSupported()) java.awt.Taskbar.getTaskbar().iconImage = appIconImage
+    }
     Window(
         onCloseRequest = ::exitApplication,
+        state = windowState,
         title = stringResource(Res.string.app_name),
-        icon = painterResource(Res.drawable.default_icon)
+        icon = appIcon
     ) {
         CloudStreamThemeAppSettings {
             CompositionLocalProvider(LocalFocusOutlineDefault provides false) {
@@ -88,7 +101,9 @@ fun main() = application {
                     containerColor = MaterialTheme.colorScheme.background,
                     contentColor = MaterialTheme.colorScheme.onBackground
                 ) {
-                    HomeScreen.Content()
+                    CompositionLocalProvider(com.lagradost.cloudstream4.player.LocalAppWindowState provides windowState) {
+                        com.lagradost.cloudstream4.ui.DesktopApp()
+                    }
                     /*Column {
                         Text("Hello, World!")
                         Row {

@@ -1,0 +1,119 @@
+# CloudStream desktop port: run, test, distribute
+
+This folder is a checkout of [recloudstream/cloudstream](https://github.com/recloudstream/cloudstream)
+on branch `desktop-plugin-loader`, plus the port work. Port docs live here in `port/`:
+
+| File | What it is |
+|---|---|
+| [PORT_PLAN.md](PORT_PLAN.md) | The plan, phases, extension survey and phase 1 results |
+| [REA_REPORT.md](REA_REPORT.md) | How much REA helped |
+| [tools/](tools/) | Extension scanners (source-level and REA bytecode-level) |
+| [test-extensions/](test-extensions/) | The 5 official `.cs3` extensions used by the smoke test |
+
+What the port adds to upstream: `androidShim/` (new module), `desktopApp/src/jvmMain/.../plugins/`
+(extension loader, runtime setup, smoke test), and `DownloaderTestImpl` moved from `app` into
+`library/src/jvmCommonMain`.
+
+## Current state
+
+The app has Home (provider home pages), Search (all providers at once), title Details with
+seasons and episodes, a source picker, Extensions (add repositories, install, update, delete) and
+a basic Settings page. Extensions live in `~/.cloudstream-desktop/`.
+
+Videos open in an installed player (mpv, IINA or VLC); there is no built-in player yet. Not done
+yet: built-in player, library and bookmarks, watch history, downloads, account sync, subtitles
+settings, WebView-based sources. See PORT_PLAN.md.
+
+## Requirements
+
+- JDK 17 or newer. Homebrew's `openjdk@17` works for building and running; for packaging, see
+  the note below.
+- No Android SDK is needed for the desktop targets.
+
+All commands run from the project root (the `CloudStreamNative` folder):
+
+```bash
+export JAVA_HOME=/opt/homebrew/opt/openjdk@17
+```
+
+## Run
+
+```bash
+./gradlew :desktopApp:run
+```
+
+## Test
+
+Shim unit tests:
+
+```bash
+./gradlew :androidShim:jvmTest
+```
+
+Extension smoke test (loads extensions, searches, opens the first playable item, gets links):
+
+```bash
+./gradlew :desktopApp:pluginSmokeTest -Pcs3="$PWD/port/test-extensions/YoutubeProvider.cs3,$PWD/port/test-extensions/InternetArchiveProvider.cs3" -Pquery="nasa apollo 11"
+```
+
+Add `-PloadOnly` to only check that extensions load, without contacting their sites.
+
+Repository install path (what the Extensions screen does), in a throwaway home folder:
+
+```bash
+./gradlew :desktopApp:repoSmokeTest
+```
+
+## Package
+
+### macOS (`.dmg`)
+
+```bash
+./gradlew :desktopApp:packageDmg -Pcompose.desktop.packaging.checkJdkVendor=false
+```
+
+Output: `desktopApp/build/compose/binaries/main/dmg/CloudStream-1.0.0.dmg` (about 87 MB, with its
+own trimmed Java runtime, so users don't need Java). A copy and its SHA-256 are in `dist/`, which
+git ignores.
+
+- `checkJdkVendor=false` is needed only because Compose warns against Homebrew JDKs. The
+  result was tested: the packaged app starts, and the extension loader works on the same runtime.
+  Packaging with an Adoptium Temurin or Azul Zulu JDK 17 avoids the flag.
+- **Architecture:** a build made on Apple silicon runs only on Apple silicon (`arm64`). Intel Macs
+  need a build made on an Intel Mac or with an x64 JDK.
+- **Signing:** the app is only ad-hoc signed and not notarized. On another Mac, Gatekeeper will
+  block it; the user has to right-click → Open, or run
+  `xattr -dr com.apple.quarantine /Applications/CloudStream.app`. For normal distribution you
+  need an Apple Developer ID certificate and notarization (Compose's `macOS { signing {} notarization {} }`).
+
+### Windows (`.msi`)
+
+Must be built on Windows; `jpackage` can't cross-build.
+
+```powershell
+$env:JAVA_HOME="C:\Program Files\Eclipse Adoptium\jdk-17"   # any JDK 17+
+.\gradlew.bat :desktopApp:packageMsi
+```
+
+jpackage on JDK 17 needs the [WiX Toolset 3](https://wixtoolset.org/docs/wix3/) on `PATH`.
+Untested so far. Unsigned installers trigger Windows SmartScreen; a code-signing certificate
+avoids that.
+
+### Bundled Java modules
+
+The packaged runtime includes only the modules listed in `desktopApp/build.gradle.kts`
+(`modules(...)`). If an extension fails only in the packaged app with `NoClassDefFoundError`
+for a `java.*`/`jdk.*` class, add its module there. Rerun
+`./gradlew :desktopApp:suggestRuntimeModules -Pcompose.desktop.packaging.checkJdkVendor=false`
+after adding dependencies.
+
+## Distribution and the GPL
+
+CloudStream is GPL-3.0, so any build you distribute must be GPL-3.0 too:
+
+- ship or offer the complete corresponding source (this repository at the exact commit you built),
+- keep `LICENSE` and the original copyright notices,
+- state your changes (the git history on this branch does that once committed).
+
+Extensions are downloaded by users from repositories they add; don't bundle third-party
+extensions in the installer.

@@ -1,0 +1,128 @@
+package com.lagradost.cloudstream4.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.lagradost.cloudstream4.player.ExternalPlayer
+import com.lagradost.cloudstream4.plugins.DesktopPlugins
+import com.lagradost.cloudstream4.plugins.DesktopRuntime
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+enum class Tab(val label: String, val icon: String) {
+    Home("Home", "⌂"),
+    Search("Search", "⌕"),
+    Extensions("Extensions", "⧉"),
+    Settings("Settings", "⚙"),
+}
+
+/** Loads installed extensions once per app run. */
+object Startup {
+    var loading by mutableStateOf(true)
+    private var started = false
+
+    suspend fun run() {
+        if (started) return
+        started = true
+        withContext(Dispatchers.IO) {
+            DesktopRuntime.init()
+            DesktopPlugins.loadAllInstalled()
+        }
+        loading = false
+    }
+}
+
+@Composable
+fun DesktopApp() {
+    var tab by remember { mutableStateOf(Tab.Home) }
+    // Details pages stack on top of the current tab, like Android's result fragment.
+    val stack = remember { mutableStateListOf<DetailsTarget>() }
+    LaunchedEffect(Unit) { Startup.run() }
+
+    val open: (com.lagradost.cloudstream3.SearchResponse) -> Unit = { stack.add(it.target()) }
+
+    PlayerHost.request?.let { req ->
+        val api = Providers.byName(req.apiName)
+        if (api != null) {
+            androidx.compose.runtime.key(req) {
+                com.lagradost.cloudstream4.player.PlayerScreen(api, req.items, req.index, onClose = { PlayerHost.request = null })
+            }
+            return
+        }
+        PlayerHost.request = null
+    }
+
+    Row(Modifier.fillMaxSize()) {
+        NavigationRail {
+            Tab.entries.forEach { t ->
+                NavigationRailItem(
+                    selected = tab == t && stack.isEmpty(),
+                    onClick = { tab = t; stack.clear() },
+                    icon = { Text(t.icon, style = MaterialTheme.typography.titleLarge) },
+                    label = { Text(t.label) },
+                )
+            }
+        }
+        VerticalDivider()
+        Box(Modifier.weight(1f).fillMaxSize()) {
+            val top = stack.lastOrNull()
+            when {
+                top != null -> DetailsScreen(top, onBack = { stack.removeAt(stack.lastIndex) }, onOpen = open)
+                Startup.loading && tab != Tab.Extensions && tab != Tab.Settings -> CenteredMessage("Loading extensions…", loading = true)
+                else -> when (tab) {
+                    Tab.Home -> HomeScreen(open, onGoToExtensions = { tab = Tab.Extensions })
+                    Tab.Search -> SearchScreen(open)
+                    Tab.Extensions -> ExtensionsScreen()
+                    Tab.Settings -> SettingsScreen()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen() {
+    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Settings", style = MaterialTheme.typography.headlineSmall)
+        Text("Video players found", style = MaterialTheme.typography.titleMedium)
+        if (ExternalPlayer.available.isEmpty()) Text("None. Install VLC, IINA or mpv to play videos.", color = MaterialTheme.colorScheme.error)
+        ExternalPlayer.available.forEach { Text("• ${it.kind.label}: ${it.path}", style = MaterialTheme.typography.bodySmall) }
+        Text("In-app player", style = MaterialTheme.typography.titleMedium)
+        Text(
+            if (com.lagradost.cloudstream4.player.Vlc.available) "libVLC found: videos play inside the app."
+            else "libVLC not found. Install VLC to play inside the app; until then videos open in an external player.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text("Player shortcuts: Space play/pause · ←/→ 10 s · ↑/↓ volume · M mute · F full screen · Z/X subtitle sync · R resize · N next · Esc back",
+            style = MaterialTheme.typography.bodySmall)
+        Text("Data folder", style = MaterialTheme.typography.titleMedium)
+        Text(DesktopPlugins.root.toString(), style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = { runCatching { java.awt.Desktop.getDesktop().open(DesktopPlugins.root.toFile().also { it.mkdirs() }) } }) {
+            Text("Open data folder")
+        }
+        Text("Loaded providers: ${Providers.all().size}", style = MaterialTheme.typography.bodyMedium)
+        Text(
+            "CloudStream desktop port (GPL-3.0). Based on recloudstream/cloudstream.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}

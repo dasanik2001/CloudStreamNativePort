@@ -9,8 +9,14 @@ plugins {
 kotlin {
     jvm {}
     sourceSets {
+        all {
+            // Same opt-ins as :shared (RepositoryManager and friends are @InternalAPI).
+            languageSettings.optIn("com.lagradost.cloudstream3.InternalAPI")
+            languageSettings.optIn("com.lagradost.cloudstream3.Prerelease")
+        }
         jvmMain.dependencies {
             implementation(libs.bundles.compose)
+            implementation(libs.bundles.coil) // coil + OkHttp fetcher, so posters load on desktop
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.coroutines.swing)
             implementation(libs.kotlinx.collections.immutable)
@@ -20,6 +26,11 @@ kotlin {
             }
             implementation(project(":shared"))
             implementation(project(":library"))
+            implementation(project(":androidShim"))
+            implementation(libs.dex2jar.tools)
+            implementation(libs.vlcj) // in-app player on libVLC (GPL-3.0); uses the VLC installed on the machine
+            implementation(libs.jackson.module.kotlin)
+            implementation(libs.newpipeextractor) // YouTube extraction; initialised at startup like Android's CommonActivity
         }
     }
 }
@@ -27,6 +38,23 @@ kotlin {
 // java.lang.System::load has been called by org.jetbrains.skiko.LibraryLoader in an unnamed module
 tasks.withType<JavaExec> {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
+// Phase 1 check: load .cs3 extensions on the JVM and run search/load/loadLinks.
+// ./gradlew :desktopApp:pluginSmokeTest -Pcs3=/abs/path/A.cs3,/abs/path/B.cs3 -Pquery="..."
+tasks.register<JavaExec>("pluginSmokeTest") {
+    group = "verification"
+    val jvm = kotlin.jvm().compilations.getByName("main")
+    dependsOn(jvm.compileTaskProvider)
+    classpath = files(jvm.output.allOutputs, jvm.runtimeDependencyFiles)
+    mainClass.set("com.lagradost.cloudstream4.plugins.PluginSmokeTestKt")
+    // Keep extension SharedPreferences written during tests out of the user's real store.
+    systemProperty("cloudstream.prefs.dir", layout.buildDirectory.dir("smoke-prefs").get().asFile.absolutePath)
+    args(
+        (project.findProperty("cs3") as String?) ?: "",
+        (project.findProperty("query") as String?) ?: "night of the living dead",
+        if (project.hasProperty("loadOnly")) "load-only" else "full",
+    )
 }
 
 compose.desktop {
@@ -37,9 +65,21 @@ compose.desktop {
             packageName = "CloudStream"
             packageVersion = "1.0.0"
 
+            // Java modules bundled into the trimmed runtime. The first six come from
+            // `./gradlew :desktopApp:suggestRuntimeModules`; the rest are used only by
+            // extensions loaded at runtime, which that static check can't see:
+            // jdk.zipfs (dex2jar writes converted jars via the zip FileSystem),
+            // jdk.crypto.ec (elliptic-curve TLS for HTTPS sites), java.naming (DNS lookups).
+            modules(
+                "java.instrument", "java.management", "java.net.http", "java.sql",
+                "jdk.dynalink", "jdk.unsupported",
+                "jdk.zipfs", "jdk.crypto.ec", "java.naming",
+            )
+
             val iconsRoot = project.file("desktop-icons")
             macOS {
-                // iconFile.set(iconsRoot.resolve("icon-mac.icns"))
+                // Same artwork as the Android launcher icon; see desktop-icons/README.md.
+                iconFile.set(iconsRoot.resolve("icon-mac.icns"))
             }
             windows {
                 iconFile.set(iconsRoot.resolve("icon-windows.ico"))
@@ -56,4 +96,29 @@ compose.desktop {
         //    configurationFiles.from(project.file("rules.pro"))
         //}
     }
+}
+// Headless check of the Extensions screen's install path: ./gradlew :desktopApp:repoSmokeTest
+tasks.register<JavaExec>("repoSmokeTest") {
+    group = "verification"
+    description = "Fetch a repository, install one extension, search with it, then delete it."
+    val jvm = kotlin.jvm().compilations.getByName("main")
+    dependsOn(jvm.compileTaskProvider)
+    classpath = files(jvm.output.allOutputs, jvm.runtimeDependencyFiles)
+    mainClass.set("com.lagradost.cloudstream4.plugins.RepoSmokeTestKt")
+    args = (project.findProperty("repoArgs") as String?)?.split("|") ?: emptyList()
+    // Keep the test's plugin files away from the user's real data folder.
+    systemProperty("user.home", layout.buildDirectory.dir("repo-smoke-home").get().asFile.absolutePath)
+    systemProperty("cloudstream.prefs.dir", layout.buildDirectory.dir("repo-smoke-home/prefs").get().asFile.absolutePath)
+}
+
+// Headless check of the in-app player engine: ./gradlew :desktopApp:playerSmokeTest -Pcs3=<file> -Pquery=<text>
+tasks.register<JavaExec>("playerSmokeTest") {
+    group = "verification"
+    description = "Play one real extension link through libVLC and check frames, seeking, speed and subtitle delay."
+    val jvm = kotlin.jvm().compilations.getByName("main")
+    dependsOn(jvm.compileTaskProvider)
+    classpath = files(jvm.output.allOutputs, jvm.runtimeDependencyFiles)
+    mainClass.set("com.lagradost.cloudstream4.player.PlayerSmokeTestKt")
+    args = listOf(project.findProperty("cs3") as String? ?: "", project.findProperty("query") as String? ?: "apollo 11")
+    systemProperty("user.home", layout.buildDirectory.dir("player-smoke-home").get().asFile.absolutePath)
 }

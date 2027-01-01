@@ -1,0 +1,227 @@
+package com.lagradost.cloudstream4.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import com.lagradost.cloudstream3.HomePageList
+import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.SearchResponse
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+
+/** Remembers the provider chosen on Home across screen switches (like Android's home provider setting). */
+object HomeSelection {
+    var providerName by mutableStateOf<String?>(null)
+}
+
+@Composable
+fun HomeScreen(onOpen: (SearchResponse) -> Unit, onGoToExtensions: () -> Unit) {
+    val providers = rememberProviders()
+    val withHome = providers.filter { it.hasMainPage }
+    if (providers.isEmpty()) {
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("No extensions installed", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "Add a repository and install extensions to browse content.",
+                modifier = Modifier.padding(8.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(onClick = onGoToExtensions) { Text("Open Extensions") }
+        }
+        return
+    }
+    if (withHome.isEmpty()) {
+        CenteredMessage("None of your extensions has a home page. Use Search instead.")
+        return
+    }
+    val selected = withHome.firstOrNull { it.name == HomeSelection.providerName } ?: withHome.first()
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Home", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            ProviderPicker(withHome, selected) { HomeSelection.providerName = it.name }
+        }
+        HomeRows(selected, onOpen)
+    }
+}
+
+@Composable
+private fun ProviderPicker(providers: List<MainAPI>, selected: MainAPI, onSelect: (MainAPI) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { open = true }) { Text("${selected.name}  ▾") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            providers.forEach { api ->
+                DropdownMenuItem(
+                    text = { Text("${api.name}  ·  ${api.lang}") },
+                    onClick = { open = false; onSelect(api) },
+                )
+            }
+        }
+    }
+}
+
+private sealed class RowState {
+    data object Loading : RowState()
+    data class Loaded(val lists: List<HomePageList>) : RowState()
+    data class Failed(val message: String) : RowState()
+}
+
+@Composable
+private fun HomeRows(api: MainAPI, onOpen: (SearchResponse) -> Unit) {
+    // One entry per mainPage section, filled in as each request finishes.
+    val states = remember(api) { mutableStateListOf<RowState>().apply { repeat(api.mainPage.size) { add(RowState.Loading) } } }
+    var reload by remember(api) { mutableStateOf(0) }
+    LaunchedEffect(api, reload) {
+        api.mainPage.forEachIndexed { i, page ->
+            states[i] = RowState.Loading
+            launch {
+                states[i] = runCatching { Providers.mainPage(api, page) }.fold(
+                    onSuccess = { r -> RowState.Loaded(r?.items.orEmpty()) },
+                    onFailure = { t -> RowState.Failed(t.short()) },
+                )
+            }
+        }
+    }
+    val allFailed = states.isNotEmpty() && states.all { it is RowState.Failed }
+    if (allFailed) {
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("${api.name} home page failed to load", style = MaterialTheme.typography.titleMedium)
+            Text((states.first() as RowState.Failed).message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(8.dp))
+            Button(onClick = { reload++ }) { Text("Retry") }
+        }
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize()) {
+        if (states.any { it is RowState.Loading }) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        states.forEachIndexed { i, state ->
+            when (state) {
+                is RowState.Loaded -> items(state.lists.filter { it.list.isNotEmpty() }) { list ->
+                    PosterRow(list.name, list.list, list.isHorizontalImages, onOpen)
+                }
+                is RowState.Failed -> item {
+                    Text(
+                        "${api.mainPage[i].name.ifBlank { "Section" }}: ${state.message}",
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+                RowState.Loading -> {}
+            }
+        }
+    }
+}
+
+/** Search state survives switching tabs, like the Android search fragment. */
+object SearchState {
+    var query by mutableStateOf("")
+    val results = mutableStateListOf<Pair<MainAPI, Result<List<SearchResponse>>>>()
+    var running by mutableStateOf(false)
+    var job: Job? = null
+}
+
+@Composable
+fun SearchScreen(onOpen: (SearchResponse) -> Unit) {
+    val providers = rememberProviders()
+    val scope = rememberCoroutineScope()
+    var text by rememberSaveable { mutableStateOf(SearchState.query) }
+
+    fun run() {
+        val q = text.trim()
+        if (q.isEmpty()) return
+        SearchState.query = q
+        SearchState.job?.cancel()
+        SearchState.results.clear()
+        SearchState.running = true
+        SearchState.job = scope.launch {
+            coroutineScope {
+                providers.map { api ->
+                    async {
+                        val r = runCatching { Providers.search(api, q) }
+                        SearchState.results.add(api to r)
+                    }
+                }.awaitAll()
+            }
+            SearchState.running = false
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = { Text("Search ${providers.size} providers") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { run() }),
+                modifier = Modifier.weight(1f).onPreviewKeyEvent {
+                    if (it.key == Key.Enter) { run(); true } else false
+                },
+            )
+            Button(onClick = { run() }, modifier = Modifier.padding(start = 8.dp)) { Text("Search") }
+        }
+        if (SearchState.running) LinearProgressIndicator(Modifier.fillMaxWidth())
+        when {
+            providers.isEmpty() -> CenteredMessage("Install extensions first (Extensions tab).")
+            SearchState.results.isEmpty() && !SearchState.running -> CenteredMessage("Type a title and press Enter.")
+            else -> {
+                // Providers with results first, then empty ones, then failures, like Android's grouped search.
+                val sorted = SearchState.results.sortedWith(
+                    compareBy({ it.second.isFailure }, { it.second.getOrNull().isNullOrEmpty() })
+                )
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(sorted, key = { it.first.name }) { (api, result) ->
+                        result.fold(
+                            onSuccess = { list ->
+                                if (list.isEmpty()) {
+                                    Text("${api.name}: no results", modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                } else PosterRow(api.name, list, horizontalImages = false, onOpen = onOpen, subtitle = "${list.size} results")
+                            },
+                            onFailure = { t ->
+                                Text("${api.name}: ${t.short()}", modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

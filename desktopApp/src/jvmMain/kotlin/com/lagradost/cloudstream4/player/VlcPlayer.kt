@@ -1,0 +1,187 @@
+package com.lagradost.cloudstream4.player
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.ImageInfo
+import uk.co.caprica.vlcj.factory.MediaPlayerFactory
+import uk.co.caprica.vlcj.factory.discovery.NativeDiscovery
+import uk.co.caprica.vlcj.media.MediaSlaveType
+import uk.co.caprica.vlcj.player.base.MediaPlayer
+import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
+import uk.co.caprica.vlcj.player.base.TrackDescription
+import uk.co.caprica.vlcj.player.embedded.EmbeddedMediaPlayer
+import uk.co.caprica.vlcj.player.embedded.videosurface.callback.BufferFormat
+import uk.co.caprica.vlcj.player.embedded.videosurface.callback.BufferFormatCallback
+import uk.co.caprica.vlcj.player.embedded.videosurface.callback.RenderCallback
+import uk.co.caprica.vlcj.player.embedded.videosurface.callback.format.RV32BufferFormat
+import java.io.File
+import java.nio.ByteBuffer
+
+/** Finds libVLC once: a bundled copy next to the app first, then an installed VLC. */
+object Vlc {
+    val factory: MediaPlayerFactory? by lazy {
+        runCatching {
+            bundledVlcDir()?.let { dir ->
+                // Point JNA and libVLC at the copy shipped inside the app bundle.
+                System.setProperty("jna.library.path", dir.resolve("lib").absolutePath)
+                System.setProperty("VLC_PLUGIN_PATH", dir.resolve("plugins").absolutePath)
+            }
+            if (bundledVlcDir() == null && !NativeDiscovery().discover()) return@runCatching null
+            // Hardware decoding is libVLC's default (VideoToolbox on macOS, D3D11/DXVA on Windows).
+            // --http-reconnect: many streaming hosts close the connection on a seek (range request);
+            // without it libVLC stalls there instead of reconnecting.
+            MediaPlayerFactory("--no-video-title-show", "--quiet", "--network-caching=3000", "--http-reconnect")
+        }.getOrNull()
+    }
+
+    val available: Boolean get() = factory != null
+
+    private fun bundledVlcDir(): File? =
+        System.getProperty("compose.application.resources.dir")?.let(::File)?.resolve("vlc")?.takeIf { it.resolve("lib").isDirectory }
+}
+
+/**
+ * One libVLC player that renders into a Skia bitmap, so video is drawn by Compose like any other
+ * content (the only approach that works on macOS). Decoding stays in libVLC on the GPU where
+ * available; each frame costs one copy into the bitmap.
+ */
+class VlcPlayer {
+    val player: EmbeddedMediaPlayer = Vlc.factory!!.mediaPlayers().newEmbeddedMediaPlayer()
+
+    // --- State read by the UI (written from libVLC threads; Compose state is thread-safe to write) ---
+    var frame by mutableIntStateOf(0); private set
+    var bitmap: Bitmap? = null; private set
+    var videoWidth by mutableIntStateOf(0); private set
+    var videoHeight by mutableIntStateOf(0); private set
+    var timeMs by mutableLongStateOf(0); private set
+    var lengthMs by mutableLongStateOf(0); private set
+    var isPlaying by mutableStateOf(false); private set
+    var buffering by mutableStateOf(true); private set
+    var ended by mutableStateOf(false); private set
+    var error by mutableStateOf<String?>(null); private set
+    var tracksVersion by mutableIntStateOf(0); private set
+
+    private val lock = Any()
+    private var pixels = ByteArray(0)
+    private var info: ImageInfo? = null
+
+    private val formatCallback = object : BufferFormatCallback {
+        override fun getBufferFormat(sourceWidth: Int, sourceHeight: Int): BufferFormat {
+            synchronized(lock) {
+                info = ImageInfo(sourceWidth, sourceHeight, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+                pixels = ByteArray(sourceWidth * sourceHeight * 4)
+                bitmap = Bitmap().apply { allocPixels(info!!) }
+            }
+            videoWidth = sourceWidth
+            videoHeight = sourceHeight
+            return RV32BufferFormat(sourceWidth, sourceHeight)
+        }
+
+        override fun allocatedBuffers(buffers: Array<out ByteBuffer>) {}
+    }
+
+    private val renderCallback = RenderCallback { _, buffers, _ ->
+        synchronized(lock) {
+            val b = bitmap ?: return@RenderCallback
+            val i = info ?: return@RenderCallback
+            val buf = buffers[0]
+            buf.rewind()
+            buf.get(pixels, 0, minOf(pixels.size, buf.remaining()))
+            b.installPixels(i, pixels, i.minRowBytes)
+        }
+        frame++
+    }
+
+    /** Runs [block] with the current frame while libVLC can't swap it underneath. */
+    fun <T> withFrame(block: (Bitmap) -> T): T? = synchronized(lock) { bitmap?.let(block) }
+
+    init {
+        player.videoSurface().set(Vlc.factory!!.videoSurfaces().newVideoSurface(formatCallback, renderCallback, true))
+        player.events().addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
+            override fun playing(mediaPlayer: MediaPlayer) { isPlaying = true; buffering = false; ended = false; tracksVersion++ }
+            override fun paused(mediaPlayer: MediaPlayer) { isPlaying = false }
+            override fun stopped(mediaPlayer: MediaPlayer) { isPlaying = false }
+            override fun finished(mediaPlayer: MediaPlayer) { isPlaying = false; ended = true }
+            override fun buffering(mediaPlayer: MediaPlayer, newCache: Float) { buffering = newCache < 100f }
+            override fun timeChanged(mediaPlayer: MediaPlayer, newTime: Long) { timeMs = newTime }
+            override fun lengthChanged(mediaPlayer: MediaPlayer, newLength: Long) { lengthMs = newLength; tracksVersion++ }
+            override fun error(mediaPlayer: MediaPlayer) { error = "This source couldn't be played"; buffering = false }
+        })
+    }
+
+    /** Starts a stream. Headers libVLC can pass are Referer and User-Agent. */
+    private var lastOpen: (Long) -> Unit = {}
+
+    /** Time of the last seek that hasn't been confirmed by playback yet, or null. */
+    var pendingSeekMs by mutableStateOf<Long?>(null); private set
+    private var pendingSince = 0L
+
+    fun open(url: String, referer: String?, userAgent: String?, startAtMs: Long, audioTracks: List<String>) {
+        lastOpen = { at -> open(url, referer, userAgent, at, audioTracks) }
+        pendingSeekMs = null
+        error = null; ended = false; buffering = true; timeMs = startAtMs; lengthMs = 0
+        val options = buildList {
+            if (!referer.isNullOrBlank()) add(":http-referrer=$referer")
+            if (!userAgent.isNullOrBlank()) add(":http-user-agent=$userAgent")
+            if (startAtMs > 0) add(":start-time=${startAtMs / 1000.0}")
+        }
+        player.submit {
+            player.media().play(url, *options.toTypedArray())
+            audioTracks.forEach { player.media().addSlave(MediaSlaveType.AUDIO, it, false) }
+        }
+    }
+
+    fun togglePause() = player.submit { if (player.status().isPlaying) player.controls().pause() else player.controls().play() }
+    fun seekTo(ms: Long) {
+        val target = ms.coerceAtLeast(0).let { if (lengthMs > 0) it.coerceAtMost(lengthMs - 1000) else it }
+        timeMs = target
+        pendingSeekMs = target; pendingSince = System.currentTimeMillis()
+        player.submit { player.controls().setTime(target) }
+    }
+
+    /**
+     * Called about once a second. If a seek hasn't resumed playback within [stallMs] (the server
+     * didn't answer the range request), reopen the stream at the target, like a fresh start.
+     * Returns true when it had to reopen.
+     */
+    fun checkSeekStall(stallMs: Long = 8000): Boolean {
+        val target = pendingSeekMs ?: return false
+        val actual = runCatching { player.status().time() }.getOrDefault(-1)
+        if (actual >= 0 && kotlin.math.abs(actual - target) < 15_000 && player.status().isPlaying && !buffering) {
+            pendingSeekMs = null
+            return false
+        }
+        if (System.currentTimeMillis() - pendingSince < stallMs) return false
+        pendingSeekMs = null
+        lastOpen(target)
+        return true
+    }
+    /** Repeated presses add up from the last target, so holding an arrow key doesn't fight libVLC. */
+    fun seekBy(deltaMs: Long) = seekTo((pendingSeekMs ?: timeMs) + deltaMs)
+    fun setRate(rate: Float) = player.submit { player.controls().setRate(rate) }
+    fun setVolume(percent: Int) = player.submit { player.audio().setVolume(percent.coerceIn(0, 200)) }
+    fun setMute(mute: Boolean) = player.submit { player.audio().setMute(mute) }
+
+    // Subtitles: embedded tracks come from libVLC; external files are added with setSubTitleFile.
+    fun subtitleTracks(): List<TrackDescription> = runCatching { player.subpictures().trackDescriptions() }.getOrDefault(emptyList())
+    fun subtitleTrack(): Int = runCatching { player.subpictures().track() }.getOrDefault(-1)
+    fun setSubtitleTrack(id: Int) = player.submit { player.subpictures().setTrack(id); tracksVersion++ }
+    fun setSubtitleFile(file: File) = player.submit { player.subpictures().setSubTitleFile(file); tracksVersion++ }
+    /** Positive delay shows subtitles later. */
+    fun setSubtitleDelayMs(ms: Long) = player.submit { player.subpictures().setDelay(ms * 1000) }
+
+    fun audioTracks(): List<TrackDescription> = runCatching { player.audio().trackDescriptions() }.getOrDefault(emptyList())
+    fun audioTrack(): Int = runCatching { player.audio().track() }.getOrDefault(-1)
+    fun setAudioTrack(id: Int) = player.submit { player.audio().setTrack(id); tracksVersion++ }
+
+    fun release() {
+        runCatching { player.controls().stop() }
+        runCatching { player.release() }
+    }
+}
