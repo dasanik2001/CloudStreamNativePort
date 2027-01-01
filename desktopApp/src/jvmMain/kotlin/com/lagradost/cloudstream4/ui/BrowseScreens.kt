@@ -33,8 +33,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.HomePageList
@@ -181,6 +183,13 @@ object SearchState {
     }
 }
 
+/** Consumes Enter / NumPadEnter preview key events so key release doesn't re-run the search. */
+internal fun handleSearchSubmitKey(type: KeyEventType, key: Key, onSubmit: () -> Unit): Boolean {
+    if (key != Key.Enter && key != Key.NumPadEnter) return false
+    if (type == KeyEventType.KeyDown) onSubmit()
+    return true
+}
+
 @Composable
 fun SearchScreen(onOpen: (SearchResponse) -> Unit, searchScope: CoroutineScope) {
     val providers = rememberProviders()
@@ -205,7 +214,7 @@ fun SearchScreen(onOpen: (SearchResponse) -> Unit, searchScope: CoroutineScope) 
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { run() }),
                 modifier = Modifier.weight(1f).onPreviewKeyEvent {
-                    if (it.key == Key.Enter) { run(); true } else false
+                    handleSearchSubmitKey(it.type, it.key, ::run)
                 },
             )
             Button(onClick = { run() }, modifier = Modifier.padding(start = 8.dp)) { Text("Search") }
