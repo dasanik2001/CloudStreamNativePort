@@ -28,7 +28,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.SearchResponse
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -154,12 +155,35 @@ object SearchState {
     var generation = 0
     var running by mutableStateOf(false)
     var job: Job? = null
+
+    /** Starts a search in [scope], which should outlive the Search tab so switching tabs doesn't cancel it. */
+    internal fun start(providers: List<MainAPI>, q: String, scope: CoroutineScope) {
+        job?.cancel()
+        val runGeneration = ++generation
+        results.clear()
+        running = true
+        job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                coroutineScope {
+                    providers.distinctBy { it.name }.map { api ->
+                        async {
+                            val r = attempt { Providers.search(api, q) }
+                            // Only the latest search writes; a replaced one has nothing left to say.
+                            if (runGeneration == generation) results.add(api to r)
+                        }
+                    }.awaitAll()
+                }
+            } finally {
+                // A cancelled search must not leave the progress bar running forever.
+                if (runGeneration == generation) running = false
+            }
+        }
+    }
 }
 
 @Composable
-fun SearchScreen(onOpen: (SearchResponse) -> Unit) {
+fun SearchScreen(onOpen: (SearchResponse) -> Unit, searchScope: CoroutineScope) {
     val providers = rememberProviders()
-    val scope = rememberCoroutineScope()
     var text by rememberSaveable { mutableStateOf(SearchState.query) }
 
     fun run(query: String = text) {
@@ -168,22 +192,7 @@ fun SearchScreen(onOpen: (SearchResponse) -> Unit) {
         text = q
         AppPrefs.addSearch(q)
         SearchState.query = q
-        SearchState.job?.cancel()
-        val generation = ++SearchState.generation
-        SearchState.results.clear()
-        SearchState.running = true
-        SearchState.job = scope.launch {
-            coroutineScope {
-                providers.distinctBy { it.name }.map { api ->
-                    async {
-                        val r = attempt { Providers.search(api, q) }
-                        // Only the latest search writes; a replaced one has nothing left to say.
-                        if (generation == SearchState.generation) SearchState.results.add(api to r)
-                    }
-                }.awaitAll()
-            }
-            if (generation == SearchState.generation) SearchState.running = false
-        }
+        SearchState.start(providers, q, searchScope)
     }
 
     Column(Modifier.fillMaxSize()) {
