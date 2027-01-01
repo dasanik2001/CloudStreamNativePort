@@ -41,7 +41,7 @@ fun main(args: Array<String>): Unit = runBlocking {
     var link: ExtractorLink? = null
     // Same as the player's "Try next source": first source that produces frames wins.
     for (c in candidates.take(30)) {
-        p.open(c.url, c.referer, c.headers.entries.firstOrNull { it.key.equals("user-agent", true) }?.value, 0, c.audioTracks.map { it.url })
+        p.open(c.url, c.referer, c.headers.entries.firstOrNull { it.key.equals("user-agent", true) }?.value, 0, c.audioTracks.map { it.url }, isStream = c.type != com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO)
         val t0 = System.currentTimeMillis()
         while (p.frame < 30 && p.error == null && System.currentTimeMillis() - t0 < 25_000) delay(200)
         println("TRY ${c.quality}p ${c.name.lines().first().take(40)} -> frames=${p.frame} error=${p.error} after=${System.currentTimeMillis() - t0}ms referer=${c.referer} headers=${c.headers} type=${c.type} url=${c.url}")

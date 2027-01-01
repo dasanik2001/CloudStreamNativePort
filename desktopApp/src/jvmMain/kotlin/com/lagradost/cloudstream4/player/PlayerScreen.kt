@@ -53,7 +53,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
@@ -65,6 +65,7 @@ import androidx.compose.ui.window.WindowState
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream4.ui.Playable
 import com.lagradost.cloudstream4.ui.Providers
 import com.lagradost.cloudstream4.ui.short
@@ -140,6 +141,7 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, onClose: 
             userAgent = headers.entries.firstOrNull { it.key.equals("user-agent", true) }?.value,
             startAtMs = at,
             audioTracks = link.audioTracks.map { it.url },
+            isStream = link.type == ExtractorLinkType.M3U8 || link.type == ExtractorLinkType.DASH,
         )
         vlc.setRate(rate)
         if (at > 0 && !keepPosition) flash("Resumed at ${formatTime(at)}")
@@ -232,8 +234,13 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, onClose: 
         Modifier.fillMaxSize().background(Color.Black)
             .focusRequester(focus).focusable()
             .onPointerEvent(PointerEventType.Move) { showControls = true; lastMove = System.currentTimeMillis() }
-            .onKeyEvent { e ->
-                if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
+            // Clicking a control would otherwise leave keyboard focus nowhere near the player.
+            .onPointerEvent(PointerEventType.Release) { focus.requestFocus() }
+            // Preview: the player sees shortcuts before the focused control does, so Space toggles
+            // playback instead of pressing the last-clicked button, and arrows seek instead of
+            // moving a slider.
+            .onPreviewKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 showControls = true; lastMove = System.currentTimeMillis()
                 when (e.key) {
                     Key.Spacebar, Key.K -> { vlc.togglePause(); true }

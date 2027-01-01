@@ -73,15 +73,19 @@ class VlcPlayer {
     var tracksVersion by mutableIntStateOf(0); private set
 
     private val lock = Any()
-    private var pixels = ByteArray(0)
     private var info: ImageInfo? = null
+    /** The bitmap's own pixel memory, so each frame is one native copy (no Java array in between). */
+    private var target: ByteBuffer? = null
 
     private val formatCallback = object : BufferFormatCallback {
         override fun getBufferFormat(sourceWidth: Int, sourceHeight: Int): BufferFormat {
             synchronized(lock) {
                 info = ImageInfo(sourceWidth, sourceHeight, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
-                pixels = ByteArray(sourceWidth * sourceHeight * 4)
-                bitmap = Bitmap().apply { allocPixels(info!!) }
+                val b = Bitmap().apply { allocPixels(info!!) }
+                val addr = b.peekPixels()!!.addr
+                target = com.sun.jna.Pointer(addr).getByteBuffer(0, sourceWidth.toLong() * sourceHeight * 4)
+                bitmap?.close()
+                bitmap = b
             }
             videoWidth = sourceWidth
             videoHeight = sourceHeight
@@ -94,11 +98,12 @@ class VlcPlayer {
     private val renderCallback = RenderCallback { _, buffers, _ ->
         synchronized(lock) {
             val b = bitmap ?: return@RenderCallback
-            val i = info ?: return@RenderCallback
-            val buf = buffers[0]
-            buf.rewind()
-            buf.get(pixels, 0, minOf(pixels.size, buf.remaining()))
-            b.installPixels(i, pixels, i.minRowBytes)
+            val dst = target ?: return@RenderCallback
+            val src = buffers[0].duplicate().apply { rewind() }
+            dst.clear()
+            if (src.remaining() > dst.remaining()) src.limit(src.position() + dst.remaining())
+            dst.put(src) // native memcpy into Skia's memory
+            b.notifyPixelsChanged()
         }
         frame++
     }
@@ -127,14 +132,21 @@ class VlcPlayer {
     var pendingSeekMs by mutableStateOf<Long?>(null); private set
     private var pendingSince = 0L
 
-    fun open(url: String, referer: String?, userAgent: String?, startAtMs: Long, audioTracks: List<String>) {
-        lastOpen = { at -> open(url, referer, userAgent, at, audioTracks) }
+    /**
+     * [isStream]: HLS/DASH, which libVLC's adaptive module already downloads segments ahead for.
+     * Plain video files get a 64 MB read-ahead (about a minute of 1080p) so a slow or uneven host
+     * doesn't stall playback; libVLC otherwise only buffers [network-caching], 3 s. Android's
+     * ExoPlayer keeps up to 50 s buffered.
+     */
+    fun open(url: String, referer: String?, userAgent: String?, startAtMs: Long, audioTracks: List<String>, isStream: Boolean = false) {
+        lastOpen = { at -> open(url, referer, userAgent, at, audioTracks, isStream) }
         pendingSeekMs = null
         error = null; ended = false; buffering = true; timeMs = startAtMs; lengthMs = 0
         val options = buildList {
             if (!referer.isNullOrBlank()) add(":http-referrer=$referer")
             if (!userAgent.isNullOrBlank()) add(":http-user-agent=$userAgent")
             if (startAtMs > 0) add(":start-time=${startAtMs / 1000.0}")
+            if (!isStream) { add(":stream-filter=prefetch"); add(":prefetch-buffer-size=65536") }
         }
         player.submit {
             player.media().play(url, *options.toTypedArray())

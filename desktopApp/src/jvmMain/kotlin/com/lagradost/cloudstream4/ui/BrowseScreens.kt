@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream4.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,11 +45,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
-/** Remembers the provider chosen on Home across screen switches (like Android's home provider setting). */
-object HomeSelection {
-    var providerName by mutableStateOf<String?>(null)
-}
-
 @Composable
 fun HomeScreen(onOpen: (SearchResponse) -> Unit, onGoToExtensions: () -> Unit) {
     val providers = rememberProviders()
@@ -69,12 +65,12 @@ fun HomeScreen(onOpen: (SearchResponse) -> Unit, onGoToExtensions: () -> Unit) {
         CenteredMessage("None of your extensions has a home page. Use Search instead.")
         return
     }
-    val selected = withHome.firstOrNull { it.name == HomeSelection.providerName } ?: withHome.first()
+    val selected = withHome.firstOrNull { it.name == AppPrefs.homeProvider } ?: withHome.first()
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Home", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-            ProviderPicker(withHome, selected) { HomeSelection.providerName = it.name }
+            ProviderPicker(withHome, selected) { AppPrefs.saveHomeProvider(it.name) }
         }
         HomeRows(selected, onOpen)
     }
@@ -163,9 +159,11 @@ fun SearchScreen(onOpen: (SearchResponse) -> Unit) {
     val scope = rememberCoroutineScope()
     var text by rememberSaveable { mutableStateOf(SearchState.query) }
 
-    fun run() {
-        val q = text.trim()
+    fun run(query: String = text) {
+        val q = query.trim()
         if (q.isEmpty()) return
+        text = q
+        AppPrefs.addSearch(q)
         SearchState.query = q
         SearchState.job?.cancel()
         val generation = ++SearchState.generation
@@ -203,7 +201,9 @@ fun SearchScreen(onOpen: (SearchResponse) -> Unit) {
         if (SearchState.running) LinearProgressIndicator(Modifier.fillMaxWidth())
         when {
             providers.isEmpty() -> CenteredMessage("Install extensions first (Extensions tab).")
-            SearchState.results.isEmpty() && !SearchState.running -> CenteredMessage("Type a title and press Enter.")
+            SearchState.results.isEmpty() && !SearchState.running ->
+                if (AppPrefs.searchHistory.isEmpty()) CenteredMessage("Type a title and press Enter.")
+                else SearchHistory(onPick = { run(it) })
             else -> {
                 // Providers with results first, then empty ones, then failures, like Android's grouped search.
                 val sorted = SearchState.results.sortedWith(
@@ -224,6 +224,28 @@ fun SearchScreen(onOpen: (SearchResponse) -> Unit) {
                             },
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/** Recent searches, shown while no search is on screen; click to search again, like Android. */
+@Composable
+private fun SearchHistory(onPick: (String) -> Unit) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Recent searches", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            androidx.compose.material3.TextButton(onClick = { AppPrefs.clearSearches() }) { Text("Clear all") }
+        }
+        LazyColumn {
+            items(AppPrefs.searchHistory.toList(), key = { it }) { q ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onPick(q) }.padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(q, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
+                    androidx.compose.material3.TextButton(onClick = { AppPrefs.removeSearch(q) }) { Text("Remove") }
                 }
             }
         }
