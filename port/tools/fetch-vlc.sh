@@ -67,7 +67,11 @@ case "$target" in
     ;;
   windows-*)
     ex="$work/extract-$target"; rm -rf "$ex"; mkdir -p "$ex"
-    unzip -q "$pkg" -d "$ex"
+    # Git Bash on GitHub's Windows runners has no unzip; use 7-Zip or PowerShell there.
+    if command -v unzip >/dev/null; then unzip -q "$pkg" -d "$ex"
+    elif command -v 7z >/dev/null; then 7z x -y -bd -o"$ex" "$pkg" >/dev/null
+    else powershell.exe -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$pkg")' -DestinationPath '$(cygpath -w "$ex")' -Force"
+    fi
     src="$(ls -d "$ex"/vlc-*)"
     mkdir -p "$out/lib"
     cp -a "$src"/libvlc.dll "$src"/libvlccore.dll "$out/lib/"
