@@ -37,7 +37,7 @@ class DesktopPluginLoader(private val cacheDir: Path) {
     }
 
     private companion object {
-        const val CONVERTER_VERSION = 2
+        const val CONVERTER_VERSION = 3
     }
 
     private val mapper = jacksonObjectMapper()
@@ -105,6 +105,7 @@ class DesktopPluginLoader(private val cacheDir: Path) {
             // otherwise rename them to `constructor_impl` and break calls into kotlin-stdlib.
             .dontSanitizeNames(true)
             .to(tmp)
+        ComposeStability.patch(tmp)
         runCatching { Files.move(tmp, out, java.nio.file.StandardCopyOption.ATOMIC_MOVE) }
             .onFailure { Files.deleteIfExists(tmp); if (!Files.exists(out)) throw it }
         return out
