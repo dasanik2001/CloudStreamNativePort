@@ -17,12 +17,21 @@ What the port adds to upstream: `androidShim/` (new module), `desktopApp/src/jvm
 ## Current state
 
 The app has Home (provider home pages), Search (all providers at once), title Details with
-seasons and episodes, a source picker, Extensions (add repositories, install, update, delete) and
-a basic Settings page. Extensions live in `~/.cloudstream-desktop/`.
+seasons, episodes and resume progress, an in-app player, Extensions (add repositories, install,
+update, delete) and a basic Settings page. Extensions and progress live in `~/.cloudstream-desktop/`.
 
-Videos open in an installed player (mpv, IINA or VLC); there is no built-in player yet. Not done
-yet: built-in player, library and bookmarks, watch history, downloads, account sync, subtitles
-settings, WebView-based sources. See PORT_PLAN.md.
+**Player** (libVLC through vlcj): picks the best source once links load and skips dead ones
+automatically; source list (with Open in VLC/IINA/mpv and Copy link), subtitles from the provider,
+the video or a file, with sync delay; audio tracks; speed 0.25–2×; Fit/Zoom/Stretch; ±10 s;
+next episode; full screen; resume. Shortcuts: Space play/pause, ←/→ 10 s, ↑/↓ volume, M mute,
+F full screen, Z/X subtitle sync ±0.1 s, R resize, N next, Esc back.
+
+The player uses the libVLC of an installed VLC (macOS: `/Applications/VLC.app`; Windows: VLC in
+Program Files). Without VLC, videos open in an external player instead. Bundling libVLC in the
+installer is not done yet.
+
+Not done yet: library and bookmarks, downloads, account sync (Simkl/AniList/MAL report "signed
+out"), WebView-based sources. See PORT_PLAN.md.
 
 ## Requirements
 
@@ -64,6 +73,13 @@ Repository install path (what the Extensions screen does), in a throwaway home f
 ./gradlew :desktopApp:repoSmokeTest
 ```
 
+Player engine (plays a real extension link; tries sources in order until one plays, then checks
+seeking, speed and subtitle delay):
+
+```bash
+./gradlew :desktopApp:playerSmokeTest -Pcs3="$PWD/port/test-extensions/YoutubeProvider.cs3" -Pquery="nasa apollo 11"
+```
+
 ## Package
 
 ### macOS (`.dmg`)
@@ -72,7 +88,7 @@ Repository install path (what the Extensions screen does), in a throwaway home f
 ./gradlew :desktopApp:packageDmg -Pcompose.desktop.packaging.checkJdkVendor=false
 ```
 
-Output: `desktopApp/build/compose/binaries/main/dmg/CloudStream-1.0.0.dmg` (about 87 MB, with its
+Output: `desktopApp/build/compose/binaries/main/dmg/CloudStream-1.0.0.dmg` (about 91 MB, with its
 own trimmed Java runtime, so users don't need Java). A copy and its SHA-256 are in `dist/`, which
 git ignores.
 
