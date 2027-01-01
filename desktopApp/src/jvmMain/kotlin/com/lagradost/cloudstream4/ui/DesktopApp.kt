@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream4.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,13 +60,18 @@ fun DesktopApp() {
     val stack = remember { mutableStateListOf<DetailsTarget>() }
     // Outlives individual tabs, so a search keeps running while the player or another tab is open.
     val searchScope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { Startup.run() }
+    LaunchedEffect(Unit) { com.lagradost.cloudstream4.player.Vlc.warmUp(); Startup.run() }
 
     val open: (com.lagradost.cloudstream3.SearchResponse) -> Unit = { stack.add(it.target()) }
 
     PlayerHost.request?.let { req ->
         val api = Providers.byName(req.apiName)
-        if (api != null) {
+        val vlc = com.lagradost.cloudstream4.player.Vlc.state
+        if (api != null && vlc == com.lagradost.cloudstream4.player.Vlc.State.Loading) {
+            PreparingPlayer(onCancel = { PlayerHost.request = null })
+            return
+        }
+        if (api != null && vlc == com.lagradost.cloudstream4.player.Vlc.State.Ready) {
             androidx.compose.runtime.key(req) {
                 com.lagradost.cloudstream4.player.PlayerScreen(api, req.items, req.index, req.show, onClose = { PlayerHost.request = null })
             }
@@ -112,7 +118,8 @@ private fun SettingsScreen() {
         ExternalPlayer.available.forEach { Text("• ${it.kind.label}: ${it.path}", style = MaterialTheme.typography.bodySmall) }
         Text("In-app player", style = MaterialTheme.typography.titleMedium)
         Text(
-            if (com.lagradost.cloudstream4.player.Vlc.available) "libVLC loaded from ${com.lagradost.cloudstream4.player.Vlc.libVlcPath}: videos play inside the app."
+            if (com.lagradost.cloudstream4.player.Vlc.state == com.lagradost.cloudstream4.player.Vlc.State.Loading) "Loading libVLC…"
+            else if (com.lagradost.cloudstream4.player.Vlc.state == com.lagradost.cloudstream4.player.Vlc.State.Ready) "libVLC loaded from ${com.lagradost.cloudstream4.player.Vlc.libVlcPath}: videos play inside the app."
             else "libVLC not found. Install VLC to play inside the app; until then videos open in an external player.",
             style = MaterialTheme.typography.bodySmall,
         )
@@ -142,5 +149,20 @@ private fun SettingsScreen() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/** Shown if an episode is clicked before libVLC has finished loading in the background. */
+@Composable
+private fun PreparingPlayer(onCancel: () -> Unit) {
+    androidx.compose.foundation.layout.Box(
+        Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black),
+        contentAlignment = androidx.compose.ui.Alignment.Center,
+    ) {
+        Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            androidx.compose.material3.CircularProgressIndicator()
+            Text("Preparing the video player…", color = androidx.compose.ui.graphics.Color.White)
+            androidx.compose.material3.TextButton(onClick = onCancel) { Text("Cancel") }
+        }
     }
 }

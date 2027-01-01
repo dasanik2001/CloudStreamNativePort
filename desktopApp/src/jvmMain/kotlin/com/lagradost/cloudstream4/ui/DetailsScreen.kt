@@ -93,7 +93,9 @@ fun DetailsScreen(target: DetailsTarget, onBack: () -> Unit, onOpen: (SearchResp
         val show = WatchProgress.ShowInfo(
             target.apiName, target.url, loaded?.name ?: target.name, loaded?.posterUrl, loaded?.posterHeaders.orEmpty(),
         )
-        if (com.lagradost.cloudstream4.player.Vlc.available) PlayerHost.request = PlayerRequest(target.apiName, list, i, show)
+        // Never load libVLC here (the UI thread): while it's still loading, the player screen waits.
+        if (com.lagradost.cloudstream4.player.Vlc.state != com.lagradost.cloudstream4.player.Vlc.State.Missing)
+            PlayerHost.request = PlayerRequest(target.apiName, list, i, show)
         else playing = list[i]
     }
 

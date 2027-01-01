@@ -30,7 +30,10 @@ F full screen, Z/X subtitle sync ±0.1 s, R resize, N next, Esc back.
 The player uses libVLC. Installers bundle it: `port/tools/fetch-vlc.sh <target>` downloads
 VideoLAN's official VLC 3.0.24 for the platform, checks its pinned SHA-256, and copies the libraries
 and plugins to `desktopApp/build/vlc-resources/common/vlc`, which packaging puts in the app's
-resources (`compose.application.resources.dir/vlc`). At startup a bundled copy wins; otherwise the
+resources (`compose.application.resources.dir/vlc`). Then `./gradlew :desktopApp:vlcPluginCache`
+writes libVLC's plugin cache (`plugins.dat`), which VideoLAN's downloads lack: without it libVLC
+checks every plugin at each start (32 s on a Mac, 1.2 s with the cache). libVLC loads in the
+background at launch, so the window never waits for it. At startup a bundled copy wins; otherwise the
 app uses an installed VLC, and without either, videos open in an external player. Bundling adds
 about 40 MB to the `.dmg`. libVLC is LGPL-2.1+ (some plugins GPL-2.0+); its notice ships as
 `vlc/VLC-NOTICE.txt`.

@@ -31,16 +31,41 @@ object Vlc {
             // and then sets VLC_PLUGIN_PATH in the process environment (lib/../plugins on macOS,
             // lib\\plugins on Windows). Otherwise it finds an installed VLC.
             bundledVlcDir()?.let { System.setProperty("jna.library.path", it.resolve("lib").absolutePath) }
+            val started = System.currentTimeMillis()
             val discovery = NativeDiscovery()
             if (!discovery.discover()) return@runCatching null
             libVlcPath = discovery.discoveredPath()
             // Hardware decoding is libVLC's default (VideoToolbox on macOS, D3D11/DXVA on Windows).
             // --http-reconnect: many streaming hosts close the connection on a seek (range request);
             // without it libVLC stalls there instead of reconnecting.
-            MediaPlayerFactory("--no-video-title-show", "--quiet", "--network-caching=3000", "--http-reconnect")
-        }.getOrNull()
+            // --reset-plugins-cache (packaging only, see vlcPluginCache): writes plugins.dat next to
+            // the plugins. Without that cache libVLC opens and checks every plugin (~340) at each start.
+            val cacheGen = System.getProperty("cloudstream.vlc.writeCache") == "true"
+            val args = listOf("--no-video-title-show", "--quiet", "--network-caching=3000", "--http-reconnect") +
+                (if (cacheGen) listOf("--reset-plugins-cache") else emptyList())
+            MediaPlayerFactory(*args.toTypedArray()).also {
+                println("libVLC ready in ${System.currentTimeMillis() - started} ms from $libVlcPath")
+            }
+        }.getOrNull().also { state = if (it != null) State.Ready else State.Missing }
     }
 
+    enum class State { Loading, Ready, Missing }
+
+    /** Observable: Loading until [warmUp]'s background load finishes. */
+    var state by androidx.compose.runtime.mutableStateOf(State.Loading)
+        private set
+
+    /**
+     * Loads libVLC on a background thread. Started at app launch: loading can take a while (long
+     * without a plugin cache), and doing it on the UI thread froze the window on the first episode
+     * click.
+     */
+    fun warmUp() {
+        if (state != State.Loading) return
+        Thread({ factory }, "libvlc-init").apply { isDaemon = true }.start()
+    }
+
+    /** Blocks until libVLC has loaded; don't call on the UI thread. */
     val available: Boolean get() = factory != null
 
     /** Folder libVLC was loaded from, shown in Settings. */

@@ -52,6 +52,12 @@ jobs:
         shell: bash
         run: bash port/tools/fetch-vlc.sh ${{ matrix.name }}
 
+      - name: libVLC plugin cache
+        # VideoLAN's downloads have no plugins.dat; without it libVLC checks every plugin at each
+        # start (about 30 s on a Mac). Fails the build if the bundled libVLC can't start.
+        shell: bash
+        run: ./gradlew --no-daemon :desktopApp:vlcPluginCache
+
       - name: Package
         shell: bash
         run: >

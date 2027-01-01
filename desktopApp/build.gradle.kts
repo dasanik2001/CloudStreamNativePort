@@ -121,6 +121,17 @@ tasks.register<JavaExec>("repoSmokeTest") {
     systemProperty("cloudstream.prefs.dir", layout.buildDirectory.dir("repo-smoke-home/prefs").get().asFile.absolutePath)
 }
 
+// Writes libVLC's plugin cache (plugins.dat) into the bundled copy; run after port/tools/fetch-vlc.sh.
+tasks.register<JavaExec>("vlcPluginCache") {
+    group = "distribution"
+    description = "Start the bundled libVLC once so it writes plugins.dat, for fast app starts."
+    val jvm = kotlin.jvm().compilations.getByName("main")
+    dependsOn(jvm.compileTaskProvider)
+    classpath = files(jvm.output.allOutputs, jvm.runtimeDependencyFiles)
+    mainClass.set("com.lagradost.cloudstream4.player.VlcCacheGenKt")
+    systemProperty("compose.application.resources.dir", layout.buildDirectory.dir("vlc-resources/common").get().asFile.absolutePath)
+}
+
 // Headless check of the in-app player engine: ./gradlew :desktopApp:playerSmokeTest -Pcs3=<file> -Pquery=<text>
 tasks.register<JavaExec>("playerSmokeTest") {
     group = "verification"
