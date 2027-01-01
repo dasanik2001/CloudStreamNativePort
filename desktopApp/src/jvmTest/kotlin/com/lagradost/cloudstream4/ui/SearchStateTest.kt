@@ -1,5 +1,7 @@
 package com.lagradost.cloudstream4.ui
 
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SearchResponseList
@@ -73,5 +75,20 @@ class SearchStateTest {
         withTimeout(5_000) { SearchState.job!!.join() }
         assertFalse(SearchState.running)
         assertEquals(listOf("Second"), SearchState.results.map { it.first.name })
+    }
+
+    @Test
+    fun enterKeySubmitsOnlyOnKeyDownAndSupportsNumPadEnter() {
+        var submissions = 0
+        assertTrue(handleSearchSubmitKey(KeyEventType.KeyDown, Key.Enter) { submissions++ })
+        assertTrue(handleSearchSubmitKey(KeyEventType.KeyUp, Key.Enter) { submissions++ })
+        assertEquals(1, submissions)
+
+        assertTrue(handleSearchSubmitKey(KeyEventType.KeyDown, Key.NumPadEnter) { submissions++ })
+        assertTrue(handleSearchSubmitKey(KeyEventType.KeyUp, Key.NumPadEnter) { submissions++ })
+        assertEquals(2, submissions)
+
+        assertFalse(handleSearchSubmitKey(KeyEventType.KeyDown, Key.A) { submissions++ })
+        assertEquals(2, submissions)
     }
 }
