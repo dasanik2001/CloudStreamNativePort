@@ -70,7 +70,12 @@ fun SearchResponse.target() = DetailsTarget(apiName, url, name)
 data class Playable(val title: String, val data: String)
 
 /** Opens the full-window player over the whole app (see DesktopApp). */
-data class PlayerRequest(val apiName: String, val items: List<Playable>, val index: Int)
+data class PlayerRequest(
+    val apiName: String,
+    val items: List<Playable>,
+    val index: Int,
+    val show: WatchProgress.ShowInfo? = null,
+)
 
 object PlayerHost {
     var request by mutableStateOf<PlayerRequest?>(null)
@@ -84,7 +89,11 @@ fun DetailsScreen(target: DetailsTarget, onBack: () -> Unit, onOpen: (SearchResp
     // Without libVLC, fall back to the source dialog that opens an external player.
     var playing by remember(target) { mutableStateOf<Playable?>(null) }
     val play: (List<Playable>, Int) -> Unit = { list, i ->
-        if (com.lagradost.cloudstream4.player.Vlc.available) PlayerHost.request = PlayerRequest(target.apiName, list, i)
+        val loaded = result?.getOrNull()
+        val show = WatchProgress.ShowInfo(
+            target.apiName, target.url, loaded?.name ?: target.name, loaded?.posterUrl, loaded?.posterHeaders.orEmpty(),
+        )
+        if (com.lagradost.cloudstream4.player.Vlc.available) PlayerHost.request = PlayerRequest(target.apiName, list, i, show)
         else playing = list[i]
     }
 

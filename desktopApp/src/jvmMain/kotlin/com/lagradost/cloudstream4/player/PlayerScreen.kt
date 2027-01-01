@@ -101,7 +101,7 @@ private enum class Panel { None, Sources, Subtitles, Audio, Speed }
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, onClose: () -> Unit) {
+fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: WatchProgress.ShowInfo?, onClose: () -> Unit) {
     var index by remember { mutableIntStateOf(startIndex) }
     val item = items[index]
     val vlc = remember { VlcPlayer() }
@@ -170,7 +170,7 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, onClose: 
     }
 
     fun close() {
-        if (vlc.lengthMs > 0) WatchProgress.save(progressKey, vlc.timeMs, vlc.lengthMs)
+        if (vlc.lengthMs > 0) WatchProgress.save(progressKey, vlc.timeMs, vlc.lengthMs, item.title, show)
         if (window?.placement == WindowPlacement.Fullscreen) window.placement = WindowPlacement.Floating
         onClose()
     }
@@ -206,7 +206,7 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, onClose: 
         while (true) {
             delay(1000)
             if (vlc.checkSeekStall()) flash("Source stalled after seeking, reconnecting…")
-            if (vlc.isPlaying && vlc.timeMs / 1000 % 5 == 0L) WatchProgress.save(progressKey, vlc.timeMs, vlc.lengthMs)
+            if (vlc.isPlaying && vlc.timeMs / 1000 % 5 == 0L) WatchProgress.save(progressKey, vlc.timeMs, vlc.lengthMs, item.title, show)
             if (vlc.isPlaying && panel == Panel.None && System.currentTimeMillis() - lastMove > 3000) showControls = false
             if (toast != null && System.currentTimeMillis() - lastMove > 2500) toast = null
         }
@@ -223,12 +223,12 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, onClose: 
     }
     LaunchedEffect(vlc.ended) {
         if (vlc.ended) {
-            WatchProgress.save(progressKey, vlc.lengthMs, vlc.lengthMs)
+            WatchProgress.save(progressKey, vlc.lengthMs, vlc.lengthMs, item.title, show)
             if (index + 1 < items.size) { index++; flash("Next: ${items[index].title}") }
         }
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    DisposableEffect(Unit) { onDispose { if (vlc.lengthMs > 0) WatchProgress.save(progressKey, vlc.timeMs, vlc.lengthMs); vlc.release() } }
+    DisposableEffect(Unit) { onDispose { if (vlc.lengthMs > 0) WatchProgress.save(progressKey, vlc.timeMs, vlc.lengthMs, item.title, show); vlc.release() } }
 
     Box(
         Modifier.fillMaxSize().background(Color.Black)

@@ -2,6 +2,8 @@ package com.lagradost.cloudstream4.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -46,7 +48,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
-fun HomeScreen(onOpen: (SearchResponse) -> Unit, onGoToExtensions: () -> Unit) {
+fun HomeScreen(onOpen: (SearchResponse) -> Unit, onOpenTarget: (DetailsTarget) -> Unit, onGoToExtensions: () -> Unit) {
     val providers = rememberProviders()
     val withHome = providers.filter { it.hasMainPage }
     if (providers.isEmpty()) {
@@ -72,6 +74,7 @@ fun HomeScreen(onOpen: (SearchResponse) -> Unit, onGoToExtensions: () -> Unit) {
             Text("Home", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
             ProviderPicker(withHome, selected) { AppPrefs.saveHomeProvider(it.name) }
         }
+        ContinueWatchingRow(onOpenTarget)
         HomeRows(selected, onOpen)
     }
 }
@@ -246,6 +249,42 @@ private fun SearchHistory(onPick: (String) -> Unit) {
                 ) {
                     Text(q, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
                     androidx.compose.material3.TextButton(onClick = { AppPrefs.removeSearch(q) }) { Text("Remove") }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * "Continue watching" above the provider rows, like Android's home: the latest unfinished
+ * episode of each title. Clicking opens the title, whose Resume button picks up where you left off.
+ */
+@Composable
+private fun ContinueWatchingRow(onOpen: (DetailsTarget) -> Unit) {
+    @Suppress("UNUSED_VARIABLE") val v = com.lagradost.cloudstream4.player.WatchProgress.version // refresh on change
+    val items = remember(v) { com.lagradost.cloudstream4.player.WatchProgress.continueWatching() }
+    if (items.isEmpty()) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        Text("Continue watching", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(vertical = 6.dp))
+        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(items, key = { it.first }) { (_, e) ->
+                val show = e.show!!
+                Column(Modifier.width(220.dp).clickable { onOpen(DetailsTarget(show.apiName, show.url, show.name)) }) {
+                    androidx.compose.foundation.layout.Box {
+                        Poster(show.posterUrl, show.posterHeaders, Modifier.fillMaxWidth().height(124.dp))
+                        androidx.compose.material3.TextButton(
+                            onClick = { com.lagradost.cloudstream4.player.WatchProgress.dismiss(show) },
+                            modifier = Modifier.align(Alignment.TopEnd),
+                        ) { Text("✕", color = androidx.compose.ui.graphics.Color.White) }
+                    }
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { (e.positionMs.toFloat() / e.durationMs).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(e.title ?: show.name, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
+                    Text("${((e.durationMs - e.positionMs) / 60_000).coerceAtLeast(1)} min left  ·  ${show.apiName}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

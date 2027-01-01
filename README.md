@@ -24,7 +24,7 @@ licensed under [GPL-3.0](LICENSE), like upstream.
 
 ## What the port adds
 
-+ **Desktop app** (`desktopApp/`): Home (each provider's home page, remembered), Search (all
++ **Desktop app** (`desktopApp/`): Home (Continue watching, then each provider's home page, remembered), Search (all
   providers at once, with recent searches), Library (bookmarks by status: Watching, Plan to watch,
   On hold, Dropped, Completed), title details with seasons, episodes and resume progress,
   Extensions, and Settings. Built with
@@ -138,7 +138,7 @@ App data (extensions, settings, watch progress) is stored in `~/.cloudstream-des
 | Works | Not yet |
 |---|---|
 | Home, Search with history, Details, resume progress | Downloads |
-| Library and bookmarks | Subscriptions and "continue watching" row |
+| Library and bookmarks, Continue watching on Home | Subscriptions |
 | Installing, updating, deleting extensions | |
 | In-app player and external players | Account sync (Simkl, AniList, MAL) |
 | macOS `.dmg` (Apple silicon, Intel) with bundled libVLC | Signed and notarized installers |

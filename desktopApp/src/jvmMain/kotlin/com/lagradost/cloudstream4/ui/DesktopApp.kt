@@ -64,7 +64,7 @@ fun DesktopApp() {
         val api = Providers.byName(req.apiName)
         if (api != null) {
             androidx.compose.runtime.key(req) {
-                com.lagradost.cloudstream4.player.PlayerScreen(api, req.items, req.index, onClose = { PlayerHost.request = null })
+                com.lagradost.cloudstream4.player.PlayerScreen(api, req.items, req.index, req.show, onClose = { PlayerHost.request = null })
             }
             return
         }
@@ -89,7 +89,7 @@ fun DesktopApp() {
                 top != null -> DetailsScreen(top, onBack = { stack.removeAt(stack.lastIndex) }, onOpen = open)
                 Startup.loading && tab != Tab.Extensions && tab != Tab.Settings -> CenteredMessage("Loading extensions…", loading = true)
                 else -> when (tab) {
-                    Tab.Home -> HomeScreen(open, onGoToExtensions = { tab = Tab.Extensions })
+                    Tab.Home -> HomeScreen(open, onOpenTarget = { stack.add(it) }, onGoToExtensions = { tab = Tab.Extensions })
                     Tab.Search -> SearchScreen(open)
                     Tab.Library -> LibraryScreen(onOpen = { stack.add(it) })
                     Tab.Extensions -> ExtensionsScreen()
