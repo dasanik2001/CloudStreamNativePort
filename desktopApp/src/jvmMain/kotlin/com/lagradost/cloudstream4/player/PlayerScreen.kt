@@ -103,7 +103,7 @@ private enum class Panel { None, Sources, Subtitles, Audio, Speed }
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: WatchProgress.ShowInfo?, onClose: () -> Unit) {
+fun PlayerScreen(apiName: String, api: MainAPI?, items: List<Playable>, startIndex: Int, show: WatchProgress.ShowInfo?, onClose: () -> Unit) {
     var index by remember { mutableIntStateOf(startIndex) }
     val item = items[index]
     val vlc = remember { VlcPlayer() }
@@ -129,7 +129,7 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
     // Resolution shown in the Sources list: the saved default until changed for this title.
     var sourceFilter by remember(item) { mutableIntStateOf(PlayerSettings.preferredResolution) }
     var seekPreview by remember { mutableStateOf<Float?>(null) }
-    val progressKey = WatchProgress.key(api.name, item.data)
+    val progressKey = WatchProgress.key(apiName, item.data)
     val progress = remember { EpisodeProgressTracker() }
 
     fun flash(text: String) { toast = text; lastMove = System.currentTimeMillis() }
@@ -193,6 +193,11 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
                 ?.let { subs.add(newSubtitleFile("English", it.toURI().toString())) }
             linksDone = true
             play(links.first(), keepPosition = false)
+            return@LaunchedEffect
+        }
+        if (api == null) {
+            linksError = "Extension for $apiName is not loaded"
+            linksDone = true
             return@LaunchedEffect
         }
         val job = launch {
