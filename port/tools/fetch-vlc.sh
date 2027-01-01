@@ -11,7 +11,16 @@
 set -euo pipefail
 
 VERSION=3.0.24
-BASE="https://download.videolan.org/pub/videolan/vlc/$VERSION"
+# VideoLAN's own server first, then official mirrors; the pinned SHA-256 below is what makes any
+# of them trustworthy. (GitHub's runners sometimes can't resolve download.videolan.org.)
+MIRRORS=(
+  "https://download.videolan.org/pub/videolan/vlc"
+  "https://get.videolan.org/vlc"
+  "https://ftp.osuosl.org/pub/videolan/vlc"
+  "https://mirror.init7.net/videolan/vlc"
+  "https://ftp.fau.de/videolan/vlc"
+  "https://mirrors.ocf.berkeley.edu/videolan-ftp/vlc"
+)
 target="${1:?target: macos-arm64 | macos-x64 | windows-x64 | windows-arm64}"
 
 case "$target" in
@@ -29,9 +38,14 @@ mkdir -p "$work"
 pkg="$work/$(basename "$file")"
 
 if [ ! -f "$pkg" ]; then
-  echo "Downloading $BASE/$file"
-  curl -fsSL --retry 3 -o "$pkg.part" "$BASE/$file"
-  mv "$pkg.part" "$pkg"
+  for m in "${MIRRORS[@]}"; do
+    echo "Downloading $m/$VERSION/$file"
+    if curl -fsSL --retry 2 --connect-timeout 20 -o "$pkg.part" "$m/$VERSION/$file"; then
+      mv "$pkg.part" "$pkg"; break
+    fi
+    echo "  failed, trying the next mirror"
+  done
+  [ -f "$pkg" ] || { echo "Could not download $file from any mirror" >&2; exit 1; }
 fi
 
 actual=$( (command -v sha256sum >/dev/null && sha256sum "$pkg" || shasum -a 256 "$pkg") | cut -d' ' -f1)
