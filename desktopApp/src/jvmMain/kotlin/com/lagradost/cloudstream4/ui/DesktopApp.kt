@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -123,7 +125,7 @@ fun DesktopApp() {
 
 @Composable
 private fun SettingsScreen() {
-    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Settings", style = MaterialTheme.typography.headlineSmall)
         Text("Video players found", style = MaterialTheme.typography.titleMedium)
         if (ExternalPlayer.available.isEmpty()) Text("None. Install VLC, IINA or mpv to play videos.", color = MaterialTheme.colorScheme.error)
@@ -163,6 +165,35 @@ private fun SettingsScreen() {
         Text(DesktopPlugins.root.toString(), style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = { runCatching { java.awt.Desktop.getDesktop().open(DesktopPlugins.root.toFile().also { it.mkdirs() }) } }) {
             Text("Open data folder")
+        }
+        if (WindowsShortcuts.supported) {
+            var hasDesktop by remember { mutableStateOf(WindowsShortcuts.hasDesktopShortcut()) }
+            var hasStartMenu by remember { mutableStateOf(WindowsShortcuts.hasStartMenuShortcut()) }
+            var shortcutStatus by remember { mutableStateOf<String?>(null) }
+            Text("Shortcuts", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    val r = if (hasDesktop) WindowsShortcuts.removeDesktopShortcut() else WindowsShortcuts.addDesktopShortcut()
+                    hasDesktop = WindowsShortcuts.hasDesktopShortcut()
+                    shortcutStatus = r.fold(
+                        { if (hasDesktop) "Desktop shortcut added." else "Desktop shortcut removed." },
+                        { "Couldn't update Desktop shortcut: ${it.short()}" },
+                    )
+                }) {
+                    Text(if (hasDesktop) "Remove Desktop shortcut" else "Add Desktop shortcut")
+                }
+                OutlinedButton(onClick = {
+                    val r = if (hasStartMenu) WindowsShortcuts.removeStartMenuShortcut() else WindowsShortcuts.addStartMenuShortcut()
+                    hasStartMenu = WindowsShortcuts.hasStartMenuShortcut()
+                    shortcutStatus = r.fold(
+                        { if (hasStartMenu) "Added to Start Menu (Windows Search)." else "Removed from Start Menu." },
+                        { "Couldn't update Start Menu shortcut: ${it.short()}" },
+                    )
+                }) {
+                    Text(if (hasStartMenu) "Remove from Start Menu" else "Add to Start Menu")
+                }
+            }
+            shortcutStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         Text("Loaded providers: ${Providers.all().size}", style = MaterialTheme.typography.bodyMedium)
         Text(

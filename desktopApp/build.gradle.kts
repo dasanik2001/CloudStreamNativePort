@@ -95,9 +95,14 @@ compose.desktop {
             }
             windows {
                 iconFile.set(iconsRoot.resolve("icon-windows.ico"))
-                // menuGroup = "Compose Examples"
-                // see https://wixtoolset.org/documentation/manual/v3/howtos/general/generate_guids.html
-                // upgradeUuid = ""
+                // Register in Windows Start Menu (so Windows Search finds CloudStream) and create
+                // a Desktop shortcut on install, plus allow choosing the install directory.
+                menu = true
+                menuGroup = "CloudStream"
+                shortcut = true
+                dirChooser = true
+                // Stable GUID so newer .msi builds upgrade the existing install in place.
+                upgradeUuid = "8a4e9f52-3c7b-4d1e-9b2a-6f0c1d8e4a73"
             }
             linux {
                 iconFile.set(iconsRoot.resolve("icon-linux.png"))
