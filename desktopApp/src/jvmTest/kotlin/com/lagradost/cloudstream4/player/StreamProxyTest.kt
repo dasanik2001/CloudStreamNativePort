@@ -13,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The read-ahead proxy against a local host that limits each connection to 2 MB/s. */
@@ -33,9 +34,39 @@ class StreamProxyTest {
         }
     }
 
+    private var flakyRemaining = 0
+
     @BeforeTest fun start() {
+        flakyRemaining = 0
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 64)
         server.executor = java.util.concurrent.Executors.newCachedThreadPool()
+        server.createContext("/stalled.mp4") { ex ->
+            val r = ex.requestHeaders.getFirst("Range")?.removePrefix("bytes=")
+            val from = r?.substringBefore('-')?.toInt() ?: 0
+            val to = r?.substringAfter('-')?.toIntOrNull() ?: (video.size - 1)
+            ex.responseHeaders.add("Content-Type", "video/mp4")
+            if (r != null) ex.responseHeaders.add("Content-Range", "bytes $from-$to/${video.size}")
+            ex.sendResponseHeaders(if (r != null) 206 else 200, (to - from + 1).toLong())
+            if (from == 0 && to == 0) {
+                // Probe succeeds immediately, then real piece fetches stall so a reader blocks in awaitMore.
+                ex.responseBody.write(video, 0, 1)
+            } else {
+                runCatching { Thread.sleep(15_000) }
+            }
+            ex.close()
+        }
+        server.createContext("/flaky-hls/") { ex ->
+            val name = ex.requestURI.path.substringAfterLast('/')
+            if (name == "media.m3u8") {
+                val body = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg0.ts\n#EXT-X-ENDLIST\n".toByteArray()
+                ex.sendResponseHeaders(200, body.size.toLong()); ex.responseBody.write(body); ex.close()
+            } else if (flakyRemaining > 0) {
+                flakyRemaining--
+                ex.sendResponseHeaders(500, -1); ex.close()
+            } else {
+                ex.sendResponseHeaders(200, segments[0].size.toLong()); ex.responseBody.write(segments[0]); ex.close()
+            }
+        }
         server.createContext("/video.mp4") { ex ->
             val r = ex.requestHeaders.getFirst("Range")?.removePrefix("bytes=")
             val from = r?.substringBefore('-')?.toInt() ?: 0
@@ -120,6 +151,58 @@ class StreamProxyTest {
         assertContentEquals(video.copyOfRange(5_000_000, 6_000_000), bytes)
         val (_, tail) = get(url, "bytes=${video.size - 100}-")
         assertContentEquals(video.copyOfRange(video.size - 100, video.size), tail)
+        val (suffixCode, suffixBytes) = get(url, "bytes=-100")
+        assertEquals(206, suffixCode)
+        assertContentEquals(video.copyOfRange(video.size - 100, video.size), suffixBytes)
+    }
+
+    @Test
+    fun parseRangeHandlesSuffixOpenAndInvalidRanges() {
+        assertEquals(900L..999L, StreamProxy.parseRange("bytes=-100", 1000))
+        assertEquals(0L..999L, StreamProxy.parseRange("bytes=-5000", 1000))
+        assertEquals(500L..999L, StreamProxy.parseRange("bytes=500-", 1000))
+        assertEquals(10L..20L, StreamProxy.parseRange("bytes=10-20", 1000))
+        assertNull(StreamProxy.parseRange("bytes=-0", 1000))
+        assertNull(StreamProxy.parseRange("bytes=1000-", 1000))
+        assertNull(StreamProxy.parseRange("bytes=20-10", 1000))
+    }
+
+    @Test
+    fun closeAllWakesBlockedReadersImmediately() {
+        val url = proxyFor("/stalled.mp4", ExtractorLinkType.VIDEO)
+        val done = java.util.concurrent.CountDownLatch(1)
+        val reader = Thread {
+            runCatching {
+                val c = URI(url).toURL().openConnection() as HttpURLConnection
+                c.connectTimeout = 5_000
+                c.readTimeout = 30_000
+                c.inputStream.use { it.readBytes() }
+            }
+            done.countDown()
+        }.apply { isDaemon = true; start() }
+        // Give the reader time to pass probe() and block inside Piece.awaitMore().
+        Thread.sleep(300)
+        val t0 = System.nanoTime()
+        StreamProxy.closeAll()
+        assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS), "reader stayed blocked after closeAll()")
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000
+        assertTrue(elapsedMs < 3_000, "closeAll() took $elapsedMs ms to wake reader")
+        reader.join(1_000)
+    }
+
+    @Test
+    fun failedHlsSegmentIsEvictedSoRetrySucceeds() {
+        // First request exhausts the 4 internal attempts and fails; the next request must retry and succeed.
+        flakyRemaining = 4
+        val playlistUrl = proxyFor("/flaky-hls/media.m3u8", ExtractorLinkType.M3U8)
+        val segUrl = String(get(playlistUrl).second).lines().first { it.startsWith("http") }
+
+        val first = URI(segUrl).toURL().openConnection() as HttpURLConnection
+        assertEquals(502, first.responseCode)
+
+        val (retryCode, retryBytes) = get(segUrl)
+        assertEquals(200, retryCode)
+        assertContentEquals(segments[0], retryBytes)
     }
 
     @Test

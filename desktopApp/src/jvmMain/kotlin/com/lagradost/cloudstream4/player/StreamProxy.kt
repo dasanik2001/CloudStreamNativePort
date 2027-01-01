@@ -6,15 +6,19 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlin.coroutines.coroutineContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -172,6 +176,7 @@ object StreamProxy {
         @Volatile private var rangeOk: Boolean? = null
         @Volatile private var contentType = "application/octet-stream"
         @Volatile private var started = false
+        @Volatile private var closed = false
 
         @Synchronized
         private fun probe() {
@@ -193,6 +198,7 @@ object StreamProxy {
         /** The piece for a reader starting at [off] inside it: fetched from there, not from its start. */
         @Synchronized
         private fun pieceFrom(i: Int, off: Int): Piece {
+            if (closed) throw IOException("session closed")
             val p = pieces[i]
             // Reuse it unless the seek landed before its data or far past what has arrived so far
             // (waiting for the gap to fill would be slower than fetching from the seek point).
@@ -210,7 +216,7 @@ object StreamProxy {
             started = true
             repeat(CONNECTIONS) {
                 scope.launch {
-                    while (true) {
+                    while (isActive && !closed) {
                         val j = nextWanted()
                         if (j == null) { synchronized(wake) { wake.wait(200) }; continue }
                         fetch(j)
@@ -244,19 +250,26 @@ object StreamProxy {
                 if (pieces[i] !== p) return // dropped: nobody needs it any more
                 try {
                     val from = start + p.filled
-                    client.newCall(request(url, headers, "bytes=$from-${start + p.size - 1}")).execute().use { r ->
-                        if (r.code != 206) throw IOException("HTTP ${r.code}")
-                        val input = r.body.byteStream()
-                        val buf = ByteArray(64 * 1024)
-                        while (p.filled < p.size) {
-                            if (pieces[i] !== p) return
-                            val n = input.read(buf, 0, minOf(buf.size, p.size - p.filled))
-                            if (n < 0) throw IOException("connection closed early")
-                            p.append(buf, n)
+                    val call = client.newCall(request(url, headers, "bytes=$from-${start + p.size - 1}"))
+                    val cancelHook = coroutineContext[Job]?.invokeOnCompletion { call.cancel() }
+                    try {
+                        call.execute().use { r ->
+                            if (r.code != 206) throw IOException("HTTP ${r.code}")
+                            val input = r.body.byteStream()
+                            val buf = ByteArray(64 * 1024)
+                            while (p.filled < p.size) {
+                                if (closed || pieces[i] !== p) return
+                                val n = input.read(buf, 0, minOf(buf.size, p.size - p.filled))
+                                if (n < 0) throw IOException("connection closed early")
+                                p.append(buf, n)
+                            }
                         }
+                    } finally {
+                        cancelHook?.dispose()
                     }
                     return
                 } catch (t: IOException) {
+                    if (closed) return
                     last = t
                     delay(500L * (attempt + 1))
                 }
@@ -282,13 +295,14 @@ object StreamProxy {
                 return
             }
             val rangeHeader = ex.requestHeaders.getFirst("Range")
-            val from = rangeHeader?.removePrefix("bytes=")?.substringBefore('-')?.toLongOrNull() ?: 0L
-            val to = rangeHeader?.substringAfter('-', "")?.substringBefore(',')?.toLongOrNull()?.coerceAtMost(total - 1) ?: (total - 1)
-            if (from >= total || from > to) {
+            val range = if (rangeHeader == null) 0L..(total - 1) else parseRange(rangeHeader, total)
+            if (range == null) {
                 ex.responseHeaders.add("Content-Range", "bytes */$total")
                 ex.sendResponseHeaders(416, -1)
                 return
             }
+            val from = range.first
+            val to = range.last
             ex.responseHeaders.add("Content-Type", contentType)
             ex.responseHeaders.add("Accept-Ranges", "bytes")
             if (rangeHeader != null) ex.responseHeaders.add("Content-Range", "bytes $from-$to/$total")
@@ -320,7 +334,16 @@ object StreamProxy {
             }
         }
 
-        override fun close() { scope.cancel(); pieces.clear(); claimed.clear(); readers.clear() }
+        override fun close() {
+            closed = true
+            scope.cancel()
+            val err = IOException("session closed")
+            pieces.values.forEach { it.fail(err) }
+            pieces.clear()
+            claimed.clear()
+            readers.clear()
+            synchronized(wake) { wake.notifyAll() }
+        }
     }
 
     /** HLS: playlists rewritten to come through here; upcoming segments fetched in parallel. */
@@ -332,8 +355,10 @@ object StreamProxy {
         private val order = ConcurrentHashMap<String, Pair<List<String>, Int>>()
         private val cache = ConcurrentHashMap<String, Deferred<Pair<ByteArray, String?>>>()
 
-        private fun get(url: String): Deferred<Pair<ByteArray, String?>> = cache.computeIfAbsent(url) {
-            scope.async(fetchers) {
+        private fun get(url: String): Deferred<Pair<ByteArray, String?>> {
+            cache[url]?.takeUnless { it.isCancelled }?.let { return it }
+            lateinit var deferred: Deferred<Pair<ByteArray, String?>>
+            deferred = scope.async(fetchers, start = CoroutineStart.LAZY) {
                 var last: Throwable? = null
                 repeat(4) { attempt ->
                     try {
@@ -346,8 +371,17 @@ object StreamProxy {
                         delay(500L * (attempt + 1))
                     }
                 }
+                cache.remove(url, deferred)
                 throw IOException("segment failed", last)
             }
+            deferred.invokeOnCompletion { cause -> if (cause != null) cache.remove(url, deferred) }
+            val raced = cache.putIfAbsent(url, deferred)
+            if (raced != null) {
+                deferred.cancel()
+                return raced
+            }
+            deferred.start()
+            return deferred
         }
 
         fun servePlaylist(ex: HttpExchange, url: String, base: String) {
@@ -370,13 +404,39 @@ object StreamProxy {
                 val keep = list.subList(maxOf(0, i - 2), minOf(list.size, i + 1 + HLS_AHEAD)).toSet()
                 cache.keys.filter { order.containsKey(it) && it !in keep }.forEach { cache.remove(it)?.cancel() }
             }
-            val (bytes, type) = runBlocking { get(url).await() }
+            val (bytes, type) = runCatching { runBlocking { get(url).await() } }.getOrElse {
+                ex.sendResponseHeaders(502, -1)
+                return
+            }
             ex.responseHeaders.add("Content-Type", type ?: "video/mp2t")
             ex.sendResponseHeaders(200, bytes.size.toLong())
             ex.responseBody.write(bytes)
         }
 
         override fun close() { scope.cancel(); cache.clear(); order.clear() }
+    }
+
+    /** Parses a single HTTP `bytes=...` Range header against [total] bytes; null if unsatisfiable. */
+    internal fun parseRange(header: String, total: Long): LongRange? {
+        if (total <= 0) return null
+        val spec = header.trim()
+        if (!spec.startsWith("bytes=", ignoreCase = true)) return null
+        val first = spec.substring(6).substringBefore(',').trim()
+        val dash = first.indexOf('-')
+        if (dash < 0) return null
+        val startStr = first.substring(0, dash).trim()
+        val endStr = first.substring(dash + 1).trim()
+        return if (startStr.isEmpty()) {
+            val suffix = endStr.toLongOrNull() ?: return null
+            if (suffix <= 0) return null
+            (total - suffix).coerceAtLeast(0L)..(total - 1)
+        } else {
+            val from = startStr.toLongOrNull() ?: return null
+            if (from < 0 || from >= total) return null
+            val to = if (endStr.isEmpty()) total - 1 else (endStr.toLongOrNull() ?: return null).coerceAtMost(total - 1)
+            if (from > to) return null
+            from..to
+        }
     }
 
     /**
