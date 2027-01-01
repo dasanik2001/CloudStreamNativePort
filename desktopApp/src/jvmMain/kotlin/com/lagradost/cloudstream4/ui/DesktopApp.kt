@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -56,6 +57,8 @@ fun DesktopApp() {
     var tab by remember { mutableStateOf(Tab.Home) }
     // Details pages stack on top of the current tab, like Android's result fragment.
     val stack = remember { mutableStateListOf<DetailsTarget>() }
+    // Outlives individual tabs, so a search keeps running while the player or another tab is open.
+    val searchScope = rememberCoroutineScope()
     LaunchedEffect(Unit) { Startup.run() }
 
     val open: (com.lagradost.cloudstream3.SearchResponse) -> Unit = { stack.add(it.target()) }
@@ -90,7 +93,7 @@ fun DesktopApp() {
                 Startup.loading && tab != Tab.Extensions && tab != Tab.Settings -> CenteredMessage("Loading extensions…", loading = true)
                 else -> when (tab) {
                     Tab.Home -> HomeScreen(open, onOpenTarget = { stack.add(it) }, onGoToExtensions = { tab = Tab.Extensions })
-                    Tab.Search -> SearchScreen(open)
+                    Tab.Search -> SearchScreen(open, searchScope)
                     Tab.Library -> LibraryScreen(onOpen = { stack.add(it) })
                     Tab.Extensions -> ExtensionsScreen()
                     Tab.Settings -> SettingsScreen()
