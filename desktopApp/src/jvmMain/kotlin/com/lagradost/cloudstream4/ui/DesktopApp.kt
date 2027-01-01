@@ -151,7 +151,7 @@ private fun SettingsScreen() {
                 onCheckedChange = { com.lagradost.cloudstream4.player.PlayerSettings.saveFastBuffering(it) },
             )
             Text("  Read ahead over ${com.lagradost.cloudstream4.player.StreamProxy.CONNECTIONS} connections at once, for less buffering. " +
-                "Turn off if a source plays worse with it.", style = MaterialTheme.typography.bodySmall)
+                "Off by default; try it on a source that buffers, and turn it off if it plays slower.", style = MaterialTheme.typography.bodySmall)
         }
         Text("Player shortcuts: Space play/pause · ←/→ 10 s · ↑/↓ volume · M mute · F full screen · Z/X subtitle sync · R resize · N next · Esc back",
             style = MaterialTheme.typography.bodySmall)

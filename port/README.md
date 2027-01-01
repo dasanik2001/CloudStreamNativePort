@@ -40,7 +40,8 @@ Playback goes through `StreamProxy`, a local server that reads ahead over 4 conn
 HLS by rewriting playlists and fetching the next 6 segments in parallel. It also sends every
 header a source needs (libVLC only sends Referer and User-Agent). Hosts without Range support
 are redirected to libVLC directly. On a host limited to 2 MB/s per connection, 16 MB took 2.2 s
-instead of 8.8 s. Settings → Buffering turns it off. At startup a bundled copy wins; otherwise the
+instead of 8.8 s. It is off by default (Settings → Buffering): on hosts that are slow to answer each
+request, fetching in pieces was slower than libVLC's single connection. At startup a bundled copy wins; otherwise the
 app uses an installed VLC, and without either, videos open in an external player. Bundling adds
 about 40 MB to the `.dmg`. libVLC is LGPL-2.1+ (some plugins GPL-2.0+); its notice ships as
 `vlc/VLC-NOTICE.txt`.
