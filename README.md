@@ -82,6 +82,15 @@ Requirements: Windows 10 or 11, 64-bit.
 
 ## Adding extensions
 
+**Quick start:** add the official CloudStream extensions repository. It's offered as a one-click
+option in **Extensions → Add repository**, or paste:
+
+```
+https://raw.githubusercontent.com/recloudstream/extensions/master/repo.json
+```
+
+It includes YouTube, Internet Archive, LibriVox and other legal sources. To add any repository:
+
 1. Open **Extensions** → **Add repository**.
 2. Paste a repository URL (a `repo.json` link), a `cloudstreamrepo://` link or a short code. The
    official repository is available as a one-click option.

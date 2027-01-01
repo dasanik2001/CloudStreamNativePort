@@ -17,6 +17,6 @@ Java is included. Install **[VLC](https://www.videolan.org/vlc/)** (64-bit on Wi
 
 **Windows:** run the `.msi`. SmartScreen shows "Windows protected your PC": click **More info** → **Run anyway**.
 
-Then open **Extensions** → **Add repository** and install extensions. The app provides no video sources by itself.
+Then add extensions: the app provides no video sources by itself. Quick start: **Extensions** → **Add repository** → the official repository (one click), or paste `https://raw.githubusercontent.com/recloudstream/extensions/master/repo.json`, and install YouTube or Internet Archive.
 
 Checksums are in `SHA256SUMS.txt`. Report problems in this repository's Issues, with your OS and the file you installed.
