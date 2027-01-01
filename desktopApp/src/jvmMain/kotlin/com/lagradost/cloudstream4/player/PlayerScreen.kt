@@ -94,6 +94,9 @@ private const val SKIP_MS = 10_000L
 
 private enum class Panel { None, Sources, Subtitles, Audio, Speed }
 
+/** How often a failing source is reopened before the player moves to the next one. */
+private const val SOURCE_RETRIES = 2
+
 /**
  * Full-window player, modelled on the Android player: auto-picks the best source when links have
  * loaded, with sources, subtitles (+ sync), audio track, speed, resize, skip, next episode,
@@ -214,13 +217,25 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
             if (toast != null && System.currentTimeMillis() - lastMove > 2500) toast = null
         }
     }
-    // A dead source (expired link, quota exceeded, 403) moves on to the next one automatically,
-    // trying each source once; the error stays on screen when none is left.
+    // A failing source is first opened again where it stopped: many hosts fail the first request
+    // and then answer (the same reason seeking a little "fixes" them). Only after
+    // [SOURCE_RETRIES] failed retries does it move on to the next source, trying each once;
+    // the error stays on screen when none is left.
     val tried = remember(item) { mutableStateListOf<String>() }
+    var retries by remember(current) { mutableIntStateOf(0) }
+    var retryIn by remember(current) { mutableStateOf<Int?>(null) }
     LaunchedEffect(vlc.error, current) {
         val cur = current ?: return@LaunchedEffect
         if (cur.url !in tried) tried.add(cur.url)
         if (vlc.error == null) return@LaunchedEffect
+        if (retries < SOURCE_RETRIES) {
+            retries++
+            // 3 s, then 6 s: long enough for a slow host to come up, short enough to not bore.
+            for (s in 3 * retries downTo 1) { retryIn = s; delay(1000) }
+            retryIn = null
+            vlc.retry()
+            return@LaunchedEffect
+        }
         val next = Resolution.sorted(links, PlayerSettings.preferredResolution).firstOrNull { it.url !in tried }
         if (next != null) { flash("Source failed, trying ${next.name.lines().first().take(40)}"); play(next, keepPosition = true) }
     }
@@ -277,6 +292,7 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
         val status = when {
             current == null && !linksDone -> "Loading sources… (${links.size} found)"
             current == null && links.isEmpty() -> linksError?.let { "No sources: $it" } ?: "No playable sources found"
+            vlc.error != null && retryIn != null -> "Source didn't answer, retrying in ${retryIn}s ($retries of $SOURCE_RETRIES)"
             vlc.error != null -> vlc.error
             else -> null
         }

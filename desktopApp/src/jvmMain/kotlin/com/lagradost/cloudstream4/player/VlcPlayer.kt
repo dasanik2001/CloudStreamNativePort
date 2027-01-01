@@ -179,6 +179,9 @@ class VlcPlayer {
         lastOpen(target)
         return true
     }
+    /** Opens the current source again where it stopped, after an error. */
+    fun retry() { val at = timeMs; lastOpen(at) }
+
     /** Repeated presses add up from the last target, so holding an arrow key doesn't fight libVLC. */
     fun seekBy(deltaMs: Long) = seekTo((pendingSeekMs ?: timeMs) + deltaMs)
     fun setRate(rate: Float) = player.submit { player.controls().setRate(rate) }
