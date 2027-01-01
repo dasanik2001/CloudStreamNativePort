@@ -54,9 +54,9 @@ object StreamProxy {
 
     private val sessions = ConcurrentHashMap<String, Session>()
 
-    private val client: OkHttpClient by lazy {
+    // Built from the current shared client each time, so a DNS-over-HTTPS change applies.
+    private val client: OkHttpClient get() =
         app.baseClient.newBuilder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).followRedirects(true).build()
-    }
 
     private val server: HttpServer? by lazy {
         runCatching {

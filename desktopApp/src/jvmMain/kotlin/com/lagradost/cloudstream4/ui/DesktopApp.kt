@@ -148,6 +148,18 @@ private fun SettingsScreen() {
                 )
             }
         }
+        Text("DNS over HTTPS", style = MaterialTheme.typography.titleMedium)
+        Text("Looks up site addresses through this provider instead of your ISP, which gets past ISP blocks " +
+            "(errors like \"close_notify during handshake\").", style = MaterialTheme.typography.bodySmall)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            com.lagradost.cloudstream4.network.DnsSettings.Provider.entries.forEach { p ->
+                androidx.compose.material3.FilterChip(
+                    selected = com.lagradost.cloudstream4.network.DnsSettings.provider == p,
+                    onClick = { com.lagradost.cloudstream4.network.DnsSettings.choose(p) },
+                    label = { Text(p.label) },
+                )
+            }
+        }
         Text("Buffering", style = MaterialTheme.typography.titleMedium)
         androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             androidx.compose.material3.Switch(

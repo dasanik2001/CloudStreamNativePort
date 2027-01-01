@@ -84,7 +84,10 @@ private val appIconImage by lazy {
 }
 private val appIcon by lazy { androidx.compose.ui.graphics.painter.BitmapPainter(appIconImage.toComposeImageBitmap()) }
 
-fun main() = application {
+fun main() {
+    // Before anything goes online: extensions and downloads use the client it sets up.
+    com.lagradost.cloudstream4.network.DnsSettings.init()
+    application {
     val windowState = androidx.compose.ui.window.rememberWindowState(width = 1280.dp, height = 820.dp)
     runCatching {
         if (java.awt.Taskbar.isTaskbarSupported()) java.awt.Taskbar.getTaskbar().iconImage = appIconImage
@@ -126,4 +129,5 @@ fun main() = application {
 
         }
     }
+}
 }
