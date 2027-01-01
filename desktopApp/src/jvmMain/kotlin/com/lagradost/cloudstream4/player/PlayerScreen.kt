@@ -94,8 +94,8 @@ private const val SKIP_MS = 10_000L
 
 private enum class Panel { None, Sources, Subtitles, Audio, Speed }
 
-/** How often a failing source is reopened before the player moves to the next one. */
-private const val SOURCE_RETRIES = 2
+/** Seconds between attempts to reopen a failing source. */
+private const val RETRY_EVERY_S = 3
 
 /**
  * Full-window player, modelled on the Android player: auto-picks the best source when links have
@@ -219,33 +219,21 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
             if (toast != null && System.currentTimeMillis() - lastMove > 2500) toast = null
         }
     }
-    // A failing source is first opened again where it stopped: many hosts fail the first request
-    // and then answer (the same reason seeking a little "fixes" them). Only after
-    // [SOURCE_RETRIES] failed retries does it move on to the next source, trying each once;
-    // the error stays on screen when none is left.
-    val tried = remember(item) { mutableStateListOf<String>() }
+    // A failing source is opened again where it stopped, every few seconds, until it plays or you
+    // pick another: many hosts fail the first requests and then answer (the same reason seeking a
+    // little "fixes" them). It never switches source by itself; Try next source stays on screen.
     var retries by remember(current) { mutableIntStateOf(0) }
     var retryIn by remember(current) { mutableStateOf<Int?>(null) }
-    // A retry that is still loading after 5 s offers "Try next source" instead of making you wait.
-    var offerSkip by remember(current) { mutableStateOf(false) }
-    LaunchedEffect(retries, vlc.buffering, vlc.error) {
-        offerSkip = false
-        if (retries > 0 && vlc.buffering && vlc.error == null) { delay(5000); offerSkip = true }
-    }
+    val retrying = retries > 0 && (vlc.error != null || vlc.buffering)
+    // Playing again: the source recovered, so later buffering isn't shown as reconnecting.
+    LaunchedEffect(vlc.isPlaying, vlc.buffering) { if (vlc.isPlaying && !vlc.buffering) retries = 0 }
     LaunchedEffect(vlc.error, current) {
-        val cur = current ?: return@LaunchedEffect
-        if (cur.url !in tried) tried.add(cur.url)
+        current ?: return@LaunchedEffect
         if (vlc.error == null) return@LaunchedEffect
-        if (retries < SOURCE_RETRIES) {
-            retries++
-            // 3 s, then 6 s: long enough for a slow host to come up, short enough to not bore.
-            for (s in 3 * retries downTo 1) { retryIn = s; delay(1000) }
-            retryIn = null
-            vlc.retry()
-            return@LaunchedEffect
-        }
-        val next = Resolution.sorted(links, PlayerSettings.preferredResolution).firstOrNull { it.url !in tried }
-        if (next != null) { flash("Source failed, trying ${next.name.lines().first().take(40)}"); play(next, keepPosition = true) }
+        retries++
+        for (s in RETRY_EVERY_S downTo 1) { retryIn = s; delay(1000) }
+        retryIn = null
+        vlc.retry()
     }
     LaunchedEffect(vlc.ended) {
         if (vlc.ended) {
@@ -301,16 +289,16 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
         val status = when {
             current == null && !linksDone -> "Loading sources… (${links.size} found)"
             current == null && links.isEmpty() -> linksError?.let { "No sources: $it" } ?: "No playable sources found"
-            vlc.error != null && retryIn != null -> "Source didn't answer, retrying in ${retryIn}s ($retries of $SOURCE_RETRIES)"
+            retryIn != null -> "Source didn't answer, retrying in ${retryIn}s (attempt ${retries + 1})"
+            retrying -> "Reconnecting to this source (attempt ${retries + 1})…"
             vlc.error != null -> vlc.error
-            offerSkip -> "Still trying this source ($retries of $SOURCE_RETRIES)…"
             else -> null
         }
         if (status != null || (vlc.buffering && current != null)) {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (vlc.error == null && !(linksDone && links.isEmpty())) CircularProgressIndicator()
+                if (!(linksDone && links.isEmpty())) CircularProgressIndicator()
                 status?.let { Text(it, color = Color.White) }
-                if (vlc.error != null || offerSkip) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (vlc.error != null || retrying) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { nextSource() }) { Text("Try next source") }
                     Button(onClick = { panel = Panel.Sources; showControls = true }) { Text("Choose source") }
                 }
