@@ -14,6 +14,9 @@ kotlin {
             languageSettings.optIn("com.lagradost.cloudstream3.InternalAPI")
             languageSettings.optIn("com.lagradost.cloudstream3.Prerelease")
         }
+        jvmTest.dependencies {
+            implementation(libs.kotlin.test)
+        }
         jvmMain.dependencies {
             implementation(libs.bundles.compose)
             implementation(libs.bundles.coil) // coil + OkHttp fetcher, so posters load on desktop

@@ -123,6 +123,8 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, onClose: 
     var showControls by remember { mutableStateOf(true) }
     var lastMove by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var toast by remember { mutableStateOf<String?>(null) }
+    // Resolution shown in the Sources list: the saved default until changed for this title.
+    var sourceFilter by remember(item) { mutableIntStateOf(PlayerSettings.preferredResolution) }
     var seekPreview by remember { mutableStateOf<Float?>(null) }
     val progressKey = WatchProgress.key(api.name, item.data)
 
@@ -155,7 +157,7 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, onClose: 
     }
 
     fun nextSource() {
-        val sorted = links.sortedByDescending { it.quality }
+        val sorted = Resolution.sorted(links, PlayerSettings.preferredResolution)
         val i = sorted.indexOf(current)
         sorted.getOrNull(i + 1)?.let { play(it, keepPosition = false); flash("Trying ${it.name}") } ?: flash("No more sources")
     }
@@ -182,11 +184,15 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, onClose: 
             }.onFailure { linksError = it.short() }
             linksDone = true
         }
+        // Start as soon as a source at the preferred resolution arrives (after a short wait for
+        // others), otherwise when loading ends, falling back to the nearest resolution.
+        val pref = PlayerSettings.preferredResolution
+        fun hasPreferred() = pref == Resolution.ALL || links.any { Resolution.tierOf(it) == pref }
         var waited = 0
-        while (!linksDone && (links.isEmpty() || waited < 6000)) { delay(200); waited += 200 }
-        links.maxByOrNull { it.quality }?.let { play(it, keepPosition = false) }
+        while (!linksDone && (!hasPreferred() || waited < 3000) && waited < 20_000) { delay(200); waited += 200 }
+        Resolution.sorted(links, pref).firstOrNull()?.let { play(it, keepPosition = false) }
         job.join()
-        if (current == null) links.maxByOrNull { it.quality }?.let { play(it, keepPosition = false) }
+        if (current == null) Resolution.sorted(links, pref).firstOrNull()?.let { play(it, keepPosition = false) }
     }
     // Default subtitle: English if the provider has it (Android's default subtitle language).
     LaunchedEffect(item, subs.size, current) {
@@ -210,7 +216,7 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, onClose: 
         val cur = current ?: return@LaunchedEffect
         if (cur.url !in tried) tried.add(cur.url)
         if (vlc.error == null) return@LaunchedEffect
-        val next = links.sortedByDescending { it.quality }.firstOrNull { it.url !in tried }
+        val next = Resolution.sorted(links, PlayerSettings.preferredResolution).firstOrNull { it.url !in tried }
         if (next != null) { flash("Source failed, trying ${next.name.lines().first().take(40)}"); play(next, keepPosition = true) }
     }
     LaunchedEffect(vlc.ended) {
@@ -337,7 +343,9 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, onClose: 
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         when (panel) {
-                            Panel.Sources -> SourcesPanel(links, current, linksDone, item.title, subs) { play(it, keepPosition = true); panel = Panel.None }
+                            Panel.Sources -> SourcesPanel(links, current, linksDone, item.title, subs, sourceFilter, { sourceFilter = it }) {
+                                play(it, keepPosition = true); panel = Panel.None
+                            }
                             Panel.Subtitles -> SubtitlesPanel(
                                 vlc, subs, currentSub, subDelayMs,
                                 onSelect = { selectSubtitle(it); panel = Panel.None },
@@ -395,18 +403,44 @@ private fun fitRects(video: Size, box: Size, mode: ResizeMode): Pair<Rect, Rect>
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun SourcesPanel(
     links: List<ExtractorLink>, current: ExtractorLink?, done: Boolean, title: String, subs: List<SubtitleFile>,
+    filter: Int, onFilter: (Int) -> Unit,
     onPick: (ExtractorLink) -> Unit,
 ) {
     PanelTitle("Sources" + if (!done) " (loading…)" else "")
+    val counts = links.groupingBy { Resolution.tierOf(it) }.eachCount()
+    // Chips for the resolutions that have sources, plus the selected one and All.
+    val tiers = (Resolution.TIERS + Resolution.AUTO).filter { (counts[it] ?: 0) > 0 || it == filter }
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        (tiers + Resolution.ALL).forEach { t ->
+            val n = if (t == Resolution.ALL) links.size else counts[t] ?: 0
+            androidx.compose.material3.FilterChip(
+                selected = t == filter, onClick = { onFilter(t) },
+                label = { Text("${Resolution.label(t)} ($n)") },
+            )
+        }
+    }
+    if (filter != PlayerSettings.preferredResolution) {
+        TextButton(onClick = { PlayerSettings.savePreferredResolution(filter) }) { Text("Make ${Resolution.label(filter)} the default") }
+    }
+    val shown = if (filter == Resolution.ALL) Resolution.sorted(links, PlayerSettings.preferredResolution)
+    else links.filter { Resolution.tierOf(it) == filter }.sortedByDescending { it.quality }
+    if (shown.isEmpty()) {
+        Text(
+            if (done) "No ${Resolution.label(filter)} sources for this title. Pick another resolution above."
+            else "No ${Resolution.label(filter)} sources yet…",
+            color = Color.Gray,
+        )
+    }
     LazyColumn {
-        items(links.sortedByDescending { it.quality }) { link ->
+        items(shown, key = { it.url }) { link ->
             Column(Modifier.fillMaxWidth().clickable { onPick(link) }.padding(vertical = 6.dp)) {
                 Text((if (link == current) "● " else "") + link.name, color = if (link == current) MaterialTheme.colorScheme.primary else Color.White,
                     style = MaterialTheme.typography.bodyMedium)
-                Text(listOfNotNull(link.source, link.quality.takeIf { it > 0 }?.let { "${it}p" }, link.type.name).joinToString("  ·  "),
+                Text(listOfNotNull(link.source, Resolution.label(Resolution.tierOf(link)), link.type.name).joinToString("  ·  "),
                     color = Color.Gray, style = MaterialTheme.typography.bodySmall)
                 Row {
                     ExternalPlayer.available.forEach { p ->

@@ -111,6 +111,19 @@ private fun SettingsScreen() {
             else "libVLC not found. Install VLC to play inside the app; until then videos open in an external player.",
             style = MaterialTheme.typography.bodySmall,
         )
+        Text("Preferred resolution", style = MaterialTheme.typography.titleMedium)
+        Text("The player starts with this resolution and its Sources list shows only these, unless you pick another.",
+            style = MaterialTheme.typography.bodySmall)
+        androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val res = com.lagradost.cloudstream4.player.Resolution
+            (listOf(2160, 1440, 1080, 720, 480, 360) + res.ALL).forEach { t ->
+                androidx.compose.material3.FilterChip(
+                    selected = com.lagradost.cloudstream4.player.PlayerSettings.preferredResolution == t,
+                    onClick = { com.lagradost.cloudstream4.player.PlayerSettings.savePreferredResolution(t) },
+                    label = { Text(res.label(t)) },
+                )
+            }
+        }
         Text("Player shortcuts: Space play/pause · ←/→ 10 s · ↑/↓ volume · M mute · F full screen · Z/X subtitle sync · R resize · N next · Esc back",
             style = MaterialTheme.typography.bodySmall)
         Text("Data folder", style = MaterialTheme.typography.titleMedium)
