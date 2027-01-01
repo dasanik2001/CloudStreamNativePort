@@ -79,6 +79,7 @@ compose.desktop {
                 "java.instrument", "java.management", "java.net.http", "java.sql",
                 "jdk.dynalink", "jdk.unsupported",
                 "jdk.zipfs", "jdk.crypto.ec", "java.naming",
+                "jdk.httpserver", // StreamProxy: local read-ahead server for the player
             )
 
             // libVLC for the in-app player, when port/tools/fetch-vlc.sh has prepared it for this

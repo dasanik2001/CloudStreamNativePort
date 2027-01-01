@@ -139,13 +139,16 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
         progress.switchTo(progressKey, item.title, show, vlc.timeMs, vlc.lengthMs)
         current = link
         val headers = link.headers + (if (link.referer.isNotBlank()) mapOf("Referer" to link.referer) else emptyMap())
+        // Through the local read-ahead server (several connections at once) when it can take the link.
+        val proxied = if (PlayerSettings.fastBuffering) StreamProxy.urlFor(link, headers) else null
         vlc.open(
-            url = link.url,
+            url = proxied ?: link.url,
             referer = headers.entries.firstOrNull { it.key.equals("referer", true) }?.value,
             userAgent = headers.entries.firstOrNull { it.key.equals("user-agent", true) }?.value,
             startAtMs = at,
             audioTracks = link.audioTracks.map { it.url },
-            isStream = link.type == ExtractorLinkType.M3U8 || link.type == ExtractorLinkType.DASH,
+            // The proxy already reads ahead; libVLC's own prefetch would only double the memory.
+            isStream = proxied != null || link.type == ExtractorLinkType.M3U8 || link.type == ExtractorLinkType.DASH,
         )
         vlc.setRate(rate)
         if (at > 0 && !keepPosition) flash("Resumed at ${formatTime(at)}")
@@ -243,7 +246,7 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
     // Keep the screen awake while a video plays (or buffers mid-play); paused, failed or closed lets it sleep.
     val keepAwake = vlc.isPlaying || (vlc.buffering && current != null && vlc.error == null)
     LaunchedEffect(keepAwake) { KeepAwake.set(keepAwake) }
-    DisposableEffect(Unit) { onDispose { KeepAwake.set(false); progress.save(vlc.timeMs, vlc.lengthMs); vlc.release() } }
+    DisposableEffect(Unit) { onDispose { KeepAwake.set(false); StreamProxy.closeAll(); progress.save(vlc.timeMs, vlc.lengthMs); vlc.release() } }
 
     Box(
         Modifier.fillMaxSize().background(Color.Black)

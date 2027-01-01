@@ -33,7 +33,14 @@ and plugins to `desktopApp/build/vlc-resources/common/vlc`, which packaging puts
 resources (`compose.application.resources.dir/vlc`). Then `./gradlew :desktopApp:vlcPluginCache`
 writes libVLC's plugin cache (`plugins.dat`), which VideoLAN's downloads lack: without it libVLC
 checks every plugin at each start (32 s on a Mac, 1.2 s with the cache). libVLC loads in the
-background at launch, so the window never waits for it. At startup a bundled copy wins; otherwise the
+background at launch, so the window never waits for it.
+
+Playback goes through `StreamProxy`, a local server that reads ahead over 4 connections at once
+(libVLC uses one): direct files in 1 MB Range pieces, up to 32 MB ahead of each read position;
+HLS by rewriting playlists and fetching the next 6 segments in parallel. It also sends every
+header a source needs (libVLC only sends Referer and User-Agent). Hosts without Range support
+are redirected to libVLC directly. On a host limited to 2 MB/s per connection, 16 MB took 2.2 s
+instead of 8.8 s. Settings → Buffering turns it off. At startup a bundled copy wins; otherwise the
 app uses an installed VLC, and without either, videos open in an external player. Bundling adds
 about 40 MB to the `.dmg`. libVLC is LGPL-2.1+ (some plugins GPL-2.0+); its notice ships as
 `vlc/VLC-NOTICE.txt`.

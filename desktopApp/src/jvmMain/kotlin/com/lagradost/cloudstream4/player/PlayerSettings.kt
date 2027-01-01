@@ -56,8 +56,18 @@ object PlayerSettings {
     var preferredResolution by mutableIntStateOf(1080)
         private set
 
+    /** Read ahead over several connections (StreamProxy); on by default. */
+    var fastBuffering by androidx.compose.runtime.mutableStateOf(true)
+        private set
+
     init {
         runCatching { preferredResolution = prefs.getInt("preferred_resolution", 1080) }
+        runCatching { fastBuffering = prefs.getBoolean("fast_buffering", true) }
+    }
+
+    fun saveFastBuffering(on: Boolean) {
+        fastBuffering = on
+        runCatching { prefs.edit().putBoolean("fast_buffering", on).apply() }
     }
 
     fun savePreferredResolution(tier: Int) {

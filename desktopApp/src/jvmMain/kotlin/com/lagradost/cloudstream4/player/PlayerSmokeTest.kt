@@ -41,7 +41,12 @@ fun main(args: Array<String>): Unit = runBlocking {
     var link: ExtractorLink? = null
     // Same as the player's "Try next source": first source that produces frames wins.
     for (c in candidates.take(30)) {
-        p.open(c.url, c.referer, c.headers.entries.firstOrNull { it.key.equals("user-agent", true) }?.value, 0, c.audioTracks.map { it.url }, isStream = c.type != com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO)
+        // Same path as the app: through the read-ahead proxy unless -Dcloudstream.proxy=false.
+        val headers = c.headers + (if (c.referer.isNotBlank()) mapOf("Referer" to c.referer) else emptyMap())
+        val proxied = if (System.getProperty("cloudstream.proxy") != "false") StreamProxy.urlFor(c, headers) else null
+        println("VIA ${if (proxied != null) "proxy" else "direct"}")
+        p.open(proxied ?: c.url, c.referer, c.headers.entries.firstOrNull { it.key.equals("user-agent", true) }?.value, 0, c.audioTracks.map { it.url },
+            isStream = proxied != null || c.type != com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO)
         val t0 = System.currentTimeMillis()
         while (p.frame < 30 && p.error == null && System.currentTimeMillis() - t0 < 25_000) delay(200)
         println("TRY ${c.quality}p ${c.name.lines().first().take(40)} -> frames=${p.frame} error=${p.error} after=${System.currentTimeMillis() - t0}ms referer=${c.referer} headers=${c.headers} type=${c.type} url=${c.url}")

@@ -144,6 +144,15 @@ private fun SettingsScreen() {
                 )
             }
         }
+        Text("Buffering", style = MaterialTheme.typography.titleMedium)
+        androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            androidx.compose.material3.Switch(
+                checked = com.lagradost.cloudstream4.player.PlayerSettings.fastBuffering,
+                onCheckedChange = { com.lagradost.cloudstream4.player.PlayerSettings.saveFastBuffering(it) },
+            )
+            Text("  Read ahead over ${com.lagradost.cloudstream4.player.StreamProxy.CONNECTIONS} connections at once, for less buffering. " +
+                "Turn off if a source plays worse with it.", style = MaterialTheme.typography.bodySmall)
+        }
         Text("Player shortcuts: Space play/pause · ←/→ 10 s · ↑/↓ volume · M mute · F full screen · Z/X subtitle sync · R resize · N next · Esc back",
             style = MaterialTheme.typography.bodySmall)
         Text("Data folder", style = MaterialTheme.typography.titleMedium)
