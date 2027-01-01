@@ -240,7 +240,10 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
         }
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    DisposableEffect(Unit) { onDispose { progress.save(vlc.timeMs, vlc.lengthMs); vlc.release() } }
+    // Keep the screen awake while a video plays (or buffers mid-play); paused, failed or closed lets it sleep.
+    val keepAwake = vlc.isPlaying || (vlc.buffering && current != null && vlc.error == null)
+    LaunchedEffect(keepAwake) { KeepAwake.set(keepAwake) }
+    DisposableEffect(Unit) { onDispose { KeepAwake.set(false); progress.save(vlc.timeMs, vlc.lengthMs); vlc.release() } }
 
     Box(
         Modifier.fillMaxSize().background(Color.Black)
