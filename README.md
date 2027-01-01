@@ -5,8 +5,8 @@ for **macOS** and **Windows**. It runs the same CloudStream extensions (`.cs3`) 
 with a desktop interface and a built-in video player. It keeps upstream's full history and is
 licensed under [GPL-3.0](LICENSE), like upstream.
 
-> **Status: early.** Browsing, search, library, extensions and playback work. Downloads and
-> account sync are not ported yet (see [What works](#desktop_status)).
+> **Status: early.** Browsing, search, library, downloads, extensions and playback work.
+> Account sync is not ported yet (see [What works](#desktop_status)).
 
 **⚠️ The app provides no video sources by itself; you add them by installing extensions.**
 
@@ -137,8 +137,9 @@ App data (extensions, settings, watch progress) is stored in `~/.cloudstream-des
 
 | Works | Not yet |
 |---|---|
-| Home, Search with history, Details, resume progress | Downloads |
-| Library and bookmarks, Continue watching on Home | Subscriptions |
+| Home, Search with history, Details, resume progress | Subscriptions |
+| Library and bookmarks, Continue watching on Home | DASH and torrent downloads |
+| Downloads (direct files and HLS), played offline | |
 | Installing, updating, deleting extensions | |
 | In-app player and external players | Account sync (Simkl, AniList, MAL) |
 | macOS `.dmg` (Apple silicon, Intel) with bundled libVLC | Signed and notarized installers |

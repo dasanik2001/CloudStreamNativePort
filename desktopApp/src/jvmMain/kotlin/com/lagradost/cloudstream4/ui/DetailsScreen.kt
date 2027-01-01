@@ -66,8 +66,12 @@ data class DetailsTarget(val apiName: String, val url: String, val name: String)
 
 fun SearchResponse.target() = DetailsTarget(apiName, url, name)
 
-/** A playable item: one episode or the movie itself. */
-data class Playable(val title: String, val data: String)
+/** A playable item: one episode or the movie itself; [localFile] when it has been downloaded. */
+data class Playable(val title: String, val data: String, val localFile: String? = null)
+
+/** The downloaded file for an episode, if its download finished and the file is still there. */
+fun downloadedFile(apiName: String, data: String): String? =
+    com.lagradost.cloudstream4.downloads.Downloads.get(WatchProgress.key(apiName, data))?.takeIf { it.isPlayable() }?.file
 
 /** Opens the full-window player over the whole app (see DesktopApp). */
 data class PlayerRequest(
@@ -82,12 +86,14 @@ object PlayerHost {
 }
 
 @Composable
-fun DetailsScreen(target: DetailsTarget, onBack: () -> Unit, onOpen: (SearchResponse) -> Unit) {
+fun DetailsScreen(target: DetailsTarget, onBack: () -> Unit, onOpen: (SearchResponse) -> Unit, onGoToDownloads: () -> Unit = {}) {
     val api = remember(target) { Providers.byName(target.apiName) }
     var result by remember(target) { mutableStateOf<Result<LoadResponse?>?>(null) }
     var attempt by remember(target) { mutableStateOf(0) }
     // Without libVLC, fall back to the source dialog that opens an external player.
     var playing by remember(target) { mutableStateOf<Playable?>(null) }
+    // (key, title, episode data) whose download sources are being picked.
+    var downloading by remember(target) { mutableStateOf<Triple<String, String, String>?>(null) }
     val play: (List<Playable>, Int) -> Unit = { list, i ->
         val loaded = result?.getOrNull()
         val show = WatchProgress.ShowInfo(
@@ -121,17 +127,35 @@ fun DetailsScreen(target: DetailsTarget, onBack: () -> Unit, onOpen: (SearchResp
                     modifier = Modifier.padding(8.dp))
                 Button(onClick = { attempt++ }) { Text("Retry") }
             }
-            else -> LoadedDetails(r.getOrThrow()!!, onPlay = play, onOpen = onOpen)
+            else -> LoadedDetails(r.getOrThrow()!!, onPlay = play, onOpen = onOpen, onDownload = { key, title, d ->
+                val e = com.lagradost.cloudstream4.downloads.Downloads.get(key)
+                // A download in progress or finished is managed in the Downloads tab; pick a source otherwise.
+                if (e != null && e.status != com.lagradost.cloudstream4.downloads.DownloadStatus.Failed &&
+                    (e.status != com.lagradost.cloudstream4.downloads.DownloadStatus.Done || e.isPlayable())) onGoToDownloads()
+                else downloading = Triple(key, title, d)
+            })
         }
     }
 
     val p = playing
     if (p != null && api != null) LinksDialog(api, p, onDismiss = { playing = null })
+    val dl = downloading
+    val loaded = result?.getOrNull()
+    if (dl != null && api != null) com.lagradost.cloudstream4.downloads.DownloadDialog(
+        api,
+        com.lagradost.cloudstream4.downloads.DownloadShow(target.apiName, target.url, loaded?.name ?: target.name, loaded?.posterUrl, loaded?.posterHeaders.orEmpty()),
+        id = dl.first, title = dl.second, data = dl.third, onDismiss = { downloading = null },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LoadedDetails(data: LoadResponse, onPlay: (List<Playable>, Int) -> Unit, onOpen: (SearchResponse) -> Unit) {
+private fun LoadedDetails(
+    data: LoadResponse,
+    onPlay: (List<Playable>, Int) -> Unit,
+    onOpen: (SearchResponse) -> Unit,
+    onDownload: (key: String, title: String, data: String) -> Unit,
+) {
     // Episodes grouped the way Android shows them: by dub status (anime), then season.
     val episodeGroups: Map<String, List<Episode>> = remember(data) {
         when (data) {
@@ -177,7 +201,14 @@ private fun LoadedDetails(data: LoadResponse, onPlay: (List<Playable>, Int) -> U
                     )
                     data.plot?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                     when (data) {
-                        is MovieLoadResponse -> MovieButtons(data.apiName, Playable(data.name, data.dataUrl), onPlay)
+                        is MovieLoadResponse -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MovieButtons(data.apiName, Playable(data.name, data.dataUrl, downloadedFile(data.apiName, data.dataUrl)), onPlay)
+                            val key = WatchProgress.key(data.apiName, data.dataUrl)
+                            OutlinedButton(onClick = { onDownload(key, data.name, data.dataUrl) }) {
+                                Text(com.lagradost.cloudstream4.downloads.downloadLabel(com.lagradost.cloudstream4.downloads.Downloads.get(key))
+                                    .let { if (it == "⤓") "⤓  Download" else it })
+                            }
+                        }
                         is LiveStreamLoadResponse -> Button(onClick = { onPlay(listOf(Playable(data.name, data.dataUrl)), 0) }) { Text("▶  Watch live") }
                         is TorrentLoadResponse -> Text("Torrent sources aren't supported on desktop yet.", color = MaterialTheme.colorScheme.error)
                         else -> {}
@@ -200,7 +231,7 @@ private fun LoadedDetails(data: LoadResponse, onPlay: (List<Playable>, Int) -> U
                     }
                 }
             }
-            val playables = shown.map { ep -> Playable("${data.name} · ${episodeLabel(ep)}", ep.data) }
+            val playables = shown.map { ep -> Playable("${data.name} · ${episodeLabel(ep)}", ep.data, downloadedFile(data.apiName, ep.data)) }
             itemsIndexed(shown) { i, ep ->
                 val label = episodeLabel(ep)
                 val progress = WatchProgress.get(WatchProgress.key(data.apiName, ep.data))
@@ -212,6 +243,10 @@ private fun LoadedDetails(data: LoadResponse, onPlay: (List<Playable>, Int) -> U
                         Column(Modifier.weight(1f)) {
                             Text(label, style = MaterialTheme.typography.titleSmall)
                             ep.description?.let { Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall) }
+                        }
+                        val key = WatchProgress.key(data.apiName, ep.data)
+                        TextButton(onClick = { onDownload(key, playables[i].title, ep.data) }) {
+                            Text(com.lagradost.cloudstream4.downloads.downloadLabel(com.lagradost.cloudstream4.downloads.Downloads.get(key)))
                         }
                         Text("▶", style = MaterialTheme.typography.titleLarge)
                     }

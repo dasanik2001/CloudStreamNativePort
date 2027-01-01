@@ -33,6 +33,7 @@ enum class Tab(val label: String, val icon: String) {
     Home("Home", "⌂"),
     Search("Search", "⌕"),
     Library("Library", "☆"),
+    Downloads("Downloads", "⤓"),
     Extensions("Extensions", "⧉"),
     Settings("Settings", "⚙"),
 }
@@ -95,12 +96,19 @@ fun DesktopApp() {
         Box(Modifier.weight(1f).fillMaxSize()) {
             val top = stack.lastOrNull()
             when {
-                top != null -> DetailsScreen(top, onBack = { stack.removeAt(stack.lastIndex) }, onOpen = open)
-                Startup.loading && tab != Tab.Extensions && tab != Tab.Settings -> CenteredMessage("Loading extensions…", loading = true)
+                top != null -> DetailsScreen(top, onBack = { stack.removeAt(stack.lastIndex) }, onOpen = open,
+                    onGoToDownloads = { stack.clear(); tab = Tab.Downloads })
+                Startup.loading && tab != Tab.Extensions && tab != Tab.Settings && tab != Tab.Downloads -> CenteredMessage("Loading extensions…", loading = true)
                 else -> when (tab) {
                     Tab.Home -> HomeScreen(open, onOpenTarget = { stack.add(it) }, onGoToExtensions = { tab = Tab.Extensions })
                     Tab.Search -> SearchScreen(open, searchScope)
                     Tab.Library -> LibraryScreen(onOpen = { stack.add(it) })
+                    Tab.Downloads -> com.lagradost.cloudstream4.downloads.DownloadsScreen(onPlay = { e ->
+                        PlayerHost.request = PlayerRequest(
+                            e.apiName, listOf(Playable(e.title, e.data, e.file)), 0,
+                            com.lagradost.cloudstream4.player.WatchProgress.ShowInfo(e.apiName, e.showUrl, e.showName, e.posterUrl, e.posterHeaders),
+                        )
+                    })
                     Tab.Extensions -> ExtensionsScreen()
                     Tab.Settings -> SettingsScreen()
                 }

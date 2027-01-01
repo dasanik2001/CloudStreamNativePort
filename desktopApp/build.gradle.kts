@@ -29,6 +29,7 @@ kotlin {
             }
             implementation(project(":shared"))
             implementation(project(":library"))
+            implementation(libs.nicehttp) // downloads stream through the library's shared OkHttp client
             implementation(project(":androidShim"))
             implementation(libs.dex2jar.tools)
             implementation(libs.vlcj) // in-app player on libVLC (GPL-3.0); uses the VLC installed on the machine

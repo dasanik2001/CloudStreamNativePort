@@ -66,6 +66,8 @@ import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
+import com.lagradost.cloudstream3.newSubtitleFile
+import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream4.ui.Playable
 import com.lagradost.cloudstream4.ui.Providers
 import com.lagradost.cloudstream4.ui.short
@@ -180,6 +182,16 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
     // Load links for the current item; start with the best one once loading finishes
     // (or after a few seconds if some already arrived), like Android's source picker.
     LaunchedEffect(item) {
+        // A downloaded episode plays from its file (and its saved subtitle), without the provider.
+        val local = item.localFile?.let(::File)?.takeIf { it.isFile }
+        if (local != null) {
+            links.add(newExtractorLink("Downloaded", "Downloaded file", local.toURI().toString(), ExtractorLinkType.VIDEO))
+            com.lagradost.cloudstream4.downloads.Downloads.get(progressKey)?.subtitleFile?.let(::File)?.takeIf { it.isFile }
+                ?.let { subs.add(newSubtitleFile("English", it.toURI().toString())) }
+            linksDone = true
+            play(links.first(), keepPosition = false)
+            return@LaunchedEffect
+        }
         val job = launch {
             com.lagradost.cloudstream4.ui.attempt {
                 // Extensions report from several threads at once; checking and adding under one lock
@@ -534,6 +546,8 @@ private val subtitleHttp: HttpClient = HttpClient.newBuilder().followRedirects(H
 
 /** libVLC can't send custom headers for subtitle URLs, so download them (with headers) first. */
 private suspend fun downloadSubtitle(sub: SubtitleFile): File = withContext(Dispatchers.IO) {
+    // A downloaded subtitle is already on disk.
+    if (sub.url.startsWith("file:")) return@withContext File(URI.create(sub.url))
     val req = HttpRequest.newBuilder(URI.create(sub.url)).timeout(Duration.ofSeconds(30)).GET().apply {
         sub.headers?.forEach { (k, v) -> runCatching { header(k, v) } }
     }.build()

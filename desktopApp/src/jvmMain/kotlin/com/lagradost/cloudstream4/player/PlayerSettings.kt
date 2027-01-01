@@ -22,8 +22,9 @@ object Resolution {
     }
 
     /** The tier a link belongs to: the nearest standard resolution, or [AUTO] when it isn't known. */
-    fun tierOf(link: ExtractorLink): Int {
-        val q = link.quality
+    fun tierOf(link: ExtractorLink): Int = tierOf(link.quality)
+
+    fun tierOf(q: Int): Int {
         if (q <= 0 || q == Qualities.Unknown.value) return AUTO
         return TIERS.minBy { kotlin.math.abs(it - q) }
     }

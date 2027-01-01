@@ -38,7 +38,12 @@ app uses an installed VLC, and without either, videos open in an external player
 about 40 MB to the `.dmg`. libVLC is LGPL-2.1+ (some plugins GPL-2.0+); its notice ships as
 `vlc/VLC-NOTICE.txt`.
 
-Not done yet: downloads, account sync (Simkl/AniList/MAL report "signed
+Downloads follow Android's download manager: direct files resume with HTTP Range and
+reconnect on drops; HLS streams are fetched 3 segments at a time into one `.ts` file; DASH and
+torrents are not supported. Files go to `~/Downloads/CloudStream/<show>/`, the list to
+`downloads.json`, and finished ones play offline with their saved subtitle.
+
+Not done yet: account sync (Simkl/AniList/MAL report "signed
 out"), WebView-based sources. See PORT_PLAN.md.
 
 ## Requirements
