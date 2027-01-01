@@ -91,7 +91,7 @@ fun DetailsScreen(target: DetailsTarget, onBack: () -> Unit, onOpen: (SearchResp
     LaunchedEffect(target, attempt) {
         result = null
         result = if (api == null) Result.failure(IllegalStateException("Extension for ${target.apiName} is not loaded"))
-        else runCatching { Providers.load(api, target.url) }
+        else attempt { Providers.load(api, target.url) }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -251,7 +251,7 @@ private fun LinksDialog(api: MainAPI, item: Playable, onDismiss: () -> Unit) {
     val players = ExternalPlayer.available
 
     LaunchedEffect(item) {
-        runCatching {
+        attempt {
             Providers.loadLinks(api, item.data, onSubtitle = { s -> subs.add(s) }) { l -> links.add(l) }
         }.onFailure { error = it.short() }
         done = true

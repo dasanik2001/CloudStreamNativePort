@@ -29,7 +29,7 @@ object Providers {
     fun byName(name: String): MainAPI? = all().firstOrNull { it.name == name }
 
     private suspend fun <T> call(block: suspend () -> T): T =
-        withContext(Dispatchers.IO) { withTimeout(timeout) { block() } }
+        withContext(Dispatchers.IO) { timed(timeout) { block() } }
 
     suspend fun search(api: MainAPI, query: String): List<SearchResponse> =
         call { api.search(query, 1)?.items.orEmpty() }
@@ -46,9 +46,29 @@ object Providers {
         onSubtitle: (SubtitleFile) -> Unit,
         onLink: (ExtractorLink) -> Unit,
     ): Boolean = withContext(Dispatchers.IO) {
-        withTimeout(120.seconds) { api.loadLinks(data, false, onSubtitle, onLink) }
+        timed(120.seconds) { api.loadLinks(data, false, onSubtitle, onLink) }
     }
+
+    /**
+     * withTimeout's timeout is a CancellationException, which [attempt] rethrows; report it as
+     * an ordinary error so a slow provider shows "timed out" instead of vanishing.
+     */
+    private suspend fun <T> timed(limit: kotlin.time.Duration, block: suspend () -> T): T =
+        try { withTimeout(limit) { block() } }
+        catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            throw java.util.concurrent.TimeoutException("timed out after ${limit.inWholeSeconds} s")
+        }
 }
+
+/**
+ * Like runCatching, but lets coroutine cancellation through. When a search or page load is
+ * replaced by a newer one, the old one is cancelled; it must stop, not report "was cancelled"
+ * as a provider failure.
+ */
+inline fun <T> attempt(block: () -> T): Result<T> =
+    try { Result.success(block()) }
+    catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
+    catch (t: Throwable) { Result.failure(t) }
 
 /** Recomposes whenever an extension is loaded or unloaded. */
 @Composable

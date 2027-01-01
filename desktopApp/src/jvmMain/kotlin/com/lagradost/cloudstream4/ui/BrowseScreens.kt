@@ -111,7 +111,7 @@ private fun HomeRows(api: MainAPI, onOpen: (SearchResponse) -> Unit) {
         api.mainPage.forEachIndexed { i, page ->
             states[i] = RowState.Loading
             launch {
-                states[i] = runCatching { Providers.mainPage(api, page) }.fold(
+                states[i] = attempt { Providers.mainPage(api, page) }.fold(
                     onSuccess = { r -> RowState.Loaded(r?.items.orEmpty()) },
                     onFailure = { t -> RowState.Failed(t.short()) },
                 )
@@ -151,6 +151,8 @@ private fun HomeRows(api: MainAPI, onOpen: (SearchResponse) -> Unit) {
 object SearchState {
     var query by mutableStateOf("")
     val results = mutableStateListOf<Pair<MainAPI, Result<List<SearchResponse>>>>()
+    /** Bumped on each search, so results from a replaced search are dropped. */
+    var generation = 0
     var running by mutableStateOf(false)
     var job: Job? = null
 }
@@ -166,18 +168,20 @@ fun SearchScreen(onOpen: (SearchResponse) -> Unit) {
         if (q.isEmpty()) return
         SearchState.query = q
         SearchState.job?.cancel()
+        val generation = ++SearchState.generation
         SearchState.results.clear()
         SearchState.running = true
         SearchState.job = scope.launch {
             coroutineScope {
-                providers.map { api ->
+                providers.distinctBy { it.name }.map { api ->
                     async {
-                        val r = runCatching { Providers.search(api, q) }
-                        SearchState.results.add(api to r)
+                        val r = attempt { Providers.search(api, q) }
+                        // Only the latest search writes; a replaced one has nothing left to say.
+                        if (generation == SearchState.generation) SearchState.results.add(api to r)
                     }
                 }.awaitAll()
             }
-            SearchState.running = false
+            if (generation == SearchState.generation) SearchState.running = false
         }
     }
 
@@ -206,7 +210,7 @@ fun SearchScreen(onOpen: (SearchResponse) -> Unit) {
                     compareBy({ it.second.isFailure }, { it.second.getOrNull().isNullOrEmpty() })
                 )
                 LazyColumn(Modifier.fillMaxSize()) {
-                    items(sorted, key = { it.first.name }) { (api, result) ->
+                    items(sorted.distinctBy { it.first.name }, key = { it.first.name }) { (api, result) ->
                         result.fold(
                             onSuccess = { list ->
                                 if (list.isEmpty()) {

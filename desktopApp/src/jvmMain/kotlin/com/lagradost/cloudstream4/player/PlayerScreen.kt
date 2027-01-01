@@ -149,7 +149,7 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, onClose: 
         currentSub = sub
         if (sub == null) { vlc.setSubtitleTrack(-1); return }
         scope.launch {
-            val file = runCatching { downloadSubtitle(sub) }.getOrElse { flash("Subtitle failed: ${it.short()}"); return@launch }
+            val file = com.lagradost.cloudstream4.ui.attempt { downloadSubtitle(sub) }.getOrElse { flash("Subtitle failed: ${it.short()}"); return@launch }
             vlc.setSubtitleFile(file)
             vlc.setSubtitleDelayMs(subDelayMs)
             flash("Subtitles: ${sub.lang}")
@@ -177,7 +177,7 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, onClose: 
     // (or after a few seconds if some already arrived), like Android's source picker.
     LaunchedEffect(item) {
         val job = launch {
-            runCatching {
+            com.lagradost.cloudstream4.ui.attempt {
                 Providers.loadLinks(api, item.data, onSubtitle = { s -> if (subs.none { it.url == s.url }) subs.add(s) }) { l ->
                     if (links.none { it.url == l.url }) links.add(l) // extensions often list the same file more than once
                 }
