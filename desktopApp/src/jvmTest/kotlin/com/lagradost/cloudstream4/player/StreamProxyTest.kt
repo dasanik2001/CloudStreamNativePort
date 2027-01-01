@@ -12,6 +12,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -66,6 +67,24 @@ class StreamProxyTest {
             } else {
                 ex.sendResponseHeaders(200, segments[0].size.toLong()); ex.responseBody.write(segments[0]); ex.close()
             }
+        }
+        server.createContext("/protected.mp4") { ex ->
+            val origin = ex.requestHeaders.getFirst("Origin")
+            val token = ex.requestHeaders.getFirst("X-Auth")
+            val ua = ex.requestHeaders.getFirst("User-Agent")
+            if (origin != "https://player.example" || token != "secret-token" || ua.isNullOrBlank()) {
+                ex.sendResponseHeaders(403, -1); ex.close(); return@createContext
+            }
+            val payload = video.copyOfRange(0, 256 * 1024)
+            val r = ex.requestHeaders.getFirst("Range")?.removePrefix("bytes=")
+            val from = r?.substringBefore('-')?.toInt() ?: 0
+            val to = r?.substringAfter('-')?.toIntOrNull() ?: (payload.size - 1)
+            ex.responseHeaders.add("Content-Type", "video/mp4")
+            ex.responseHeaders.add("Accept-Ranges", "bytes")
+            if (r != null) ex.responseHeaders.add("Content-Range", "bytes $from-$to/${payload.size}")
+            ex.sendResponseHeaders(if (r != null) 206 else 200, (to - from + 1).toLong())
+            ex.responseBody.write(payload, from, to - from + 1)
+            ex.close()
         }
         server.createContext("/video.mp4") { ex ->
             val r = ex.requestHeaders.getFirst("Range")?.removePrefix("bytes=")
@@ -234,5 +253,49 @@ class StreamProxyTest {
         )
         assertEquals(listOf("https://host.test/show/a/seg1.ts", "https://cdn.test/seg2.ts"), segs)
         assertTrue(text.contains("URI=\"http://127.0.0.1:1/h/x/s/${StreamProxy.encode("https://host.test/show/ep/key.bin")}/seg\""), text)
+    }
+
+    @Test
+    fun passthroughProxyForwardsCustomHeadersAndRangeRequests() {
+        val link = runBlocking {
+            newExtractorLink("T", "T", "$base/protected.mp4", ExtractorLinkType.VIDEO) {
+                headers = mapOf("Origin" to "https://player.example", "X-Auth" to "secret-token")
+            }
+        }
+        val headers = StreamProxy.effectiveStreamHeaders(link)
+        val url = assertNotNull(StreamProxy.urlFor(link, headers, readAhead = false))
+        assertTrue(url.contains("/p/"), url)
+
+        val (code, bytes) = get(url, "bytes=100-199")
+        assertEquals(206, code)
+        assertContentEquals(video.copyOfRange(100, 200), bytes)
+    }
+
+    @Test
+    fun proxyDecisionAndFallbackRespectHeadersDohAndTriedSources() = runBlocking {
+        val plain = newExtractorLink("S", "Plain", "https://cdn.test/v.mp4", ExtractorLinkType.VIDEO) { quality = 1080 }
+        val custom = newExtractorLink("S", "Custom", "https://cdn.test/c.mp4", ExtractorLinkType.VIDEO) {
+            quality = 720
+            headers = mapOf("Origin" to "https://site.test")
+        }
+        val hls = newExtractorLink("S", "HLS", "https://cdn.test/index.m3u8", ExtractorLinkType.M3U8) { quality = 1080 }
+        val local = newExtractorLink("S", "Local", "file:///tmp/v.mp4", ExtractorLinkType.VIDEO)
+
+        assertFalse(StreamProxy.shouldProxyStream(plain, StreamProxy.effectiveStreamHeaders(plain), fastBuffering = false, dohEnabled = false))
+        assertTrue(StreamProxy.shouldProxyStream(plain, StreamProxy.effectiveStreamHeaders(plain), fastBuffering = false, dohEnabled = true))
+        assertTrue(StreamProxy.shouldProxyStream(custom, StreamProxy.effectiveStreamHeaders(custom), fastBuffering = false, dohEnabled = false))
+        assertTrue(StreamProxy.shouldProxyStream(hls, StreamProxy.effectiveStreamHeaders(hls), fastBuffering = false, dohEnabled = false))
+        assertFalse(StreamProxy.shouldProxyStream(local, emptyMap(), fastBuffering = true, dohEnabled = true))
+
+        assertTrue(StreamProxy.effectiveStreamHeaders(plain).containsKey("User-Agent"))
+
+        val all = listOf(plain, custom, hls)
+        val first = StreamProxy.nextUntriedSource(all, 1080, emptySet())
+        assertEquals("https://cdn.test/v.mp4", first?.url)
+        val second = StreamProxy.nextUntriedSource(all, 1080, setOf(plain.url))
+        assertEquals("https://cdn.test/index.m3u8", second?.url)
+        val third = StreamProxy.nextUntriedSource(all, 1080, setOf(plain.url, hls.url))
+        assertEquals("https://cdn.test/c.mp4", third?.url)
+        assertNull(StreamProxy.nextUntriedSource(all, 1080, setOf(plain.url, hls.url, custom.url)))
     }
 }

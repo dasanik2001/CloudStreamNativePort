@@ -113,6 +113,7 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
 
     val links = remember(item) { mutableStateListOf<ExtractorLink>() }
     val subs = remember(item) { mutableStateListOf<SubtitleFile>() }
+    val triedUrls = remember(item) { mutableStateListOf<String>() }
     var linksDone by remember(item) { mutableStateOf(false) }
     var linksError by remember(item) { mutableStateOf<String?>(null) }
     var current by remember(item) { mutableStateOf<ExtractorLink?>(null) }
@@ -138,17 +139,21 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
         val at = if (keepPosition) vlc.timeMs else WatchProgress.resumeAt(progressKey)
         progress.switchTo(progressKey, item.title, show, vlc.timeMs, vlc.lengthMs)
         current = link
-        val headers = link.headers + (if (link.referer.isNotBlank()) mapOf("Referer" to link.referer) else emptyMap())
-        // Through the local read-ahead server (several connections at once) when it can take the link.
-        val proxied = if (PlayerSettings.fastBuffering) StreamProxy.urlFor(link, headers) else null
+        if (link.url !in triedUrls) triedUrls.add(link.url)
+        val headers = StreamProxy.effectiveStreamHeaders(link)
+        val dohEnabled = com.lagradost.cloudstream4.network.DnsSettings.provider != com.lagradost.cloudstream4.network.DnsSettings.Provider.None
+        val readAhead = PlayerSettings.fastBuffering
+        val proxied = if (StreamProxy.shouldProxyStream(link, headers, readAhead, dohEnabled)) {
+            StreamProxy.urlFor(link, headers, readAhead = readAhead)
+        } else null
         vlc.open(
             url = proxied ?: link.url,
             referer = headers.entries.firstOrNull { it.key.equals("referer", true) }?.value,
             userAgent = headers.entries.firstOrNull { it.key.equals("user-agent", true) }?.value,
             startAtMs = at,
             audioTracks = link.audioTracks.map { it.url },
-            // The proxy already reads ahead; libVLC's own prefetch would only double the memory.
-            isStream = proxied != null || link.type == ExtractorLinkType.M3U8 || link.type == ExtractorLinkType.DASH,
+            // Only disable libVLC's prefetch when multi-connection read-ahead is buffering for us.
+            isStream = (proxied != null && readAhead) || link.type == ExtractorLinkType.M3U8 || link.type == ExtractorLinkType.DASH,
         )
         vlc.setRate(rate)
         if (at > 0 && !keepPosition) flash("Resumed at ${formatTime(at)}")
@@ -211,8 +216,8 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
         val pref = PlayerSettings.preferredResolution
         fun hasPreferred() = pref == Resolution.ALL || links.any { Resolution.tierOf(it) == pref }
         var waited = 0
-        while (!linksDone && (!hasPreferred() || waited < 3000) && waited < 20_000) { delay(200); waited += 200 }
-        Resolution.sorted(links, pref).firstOrNull()?.let { play(it, keepPosition = false) }
+        while (current == null && !linksDone && (!hasPreferred() || waited < 3000) && waited < 20_000) { delay(200); waited += 200 }
+        if (current == null) Resolution.sorted(links, pref).firstOrNull()?.let { play(it, keepPosition = false) }
         job.join()
         if (current == null) Resolution.sorted(links, pref).firstOrNull()?.let { play(it, keepPosition = false) }
     }
@@ -231,10 +236,19 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
             if (toast != null && System.currentTimeMillis() - lastMove > 2500) toast = null
         }
     }
-    // A failing source is never reopened or switched automatically: reopening a slow host just
-    // restarts its connection. Retry (same source, same position) and Try next source are yours.
+    // If a source fails before producing a single video frame, automatically advance to the next
+    // untried source. Once playback has started (frame > 0), keep Retry / Try next source manual.
     var retries by remember(current) { mutableIntStateOf(0) }
     LaunchedEffect(vlc.isPlaying, vlc.buffering) { if (vlc.isPlaying && !vlc.buffering) retries = 0 }
+    LaunchedEffect(vlc.error, current, links.size) {
+        if (vlc.error != null && vlc.frame == 0 && triedUrls.size < 8) {
+            val next = StreamProxy.nextUntriedSource(links, PlayerSettings.preferredResolution, triedUrls.toSet())
+            if (next != null) {
+                flash("Source failed, trying ${next.name.lines().first()}")
+                play(next, keepPosition = false)
+            }
+        }
+    }
     LaunchedEffect(vlc.ended) {
         if (vlc.ended) {
             progress.save(vlc.lengthMs, vlc.lengthMs)

@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream4.player
 
+import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
@@ -19,6 +20,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlin.coroutines.coroutineContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -69,14 +71,49 @@ object StreamProxy {
     }
 
     /**
+     * Effective headers to send for [link]: its own headers, Referer (if set), and a browser
+     * User-Agent when absent (many hosts reject OkHttp's default User-Agent with HTTP 403).
+     */
+    internal fun effectiveStreamHeaders(link: ExtractorLink): Map<String, String> = buildMap {
+        putAll(link.headers)
+        if (link.referer.isNotBlank() && keys.none { it.equals("referer", true) }) put("Referer", link.referer)
+        if (keys.none { it.equals("user-agent", true) }) put("User-Agent", USER_AGENT)
+    }
+
+    /**
+     * Whether [link] should go through the local proxy: always for HLS, whenever DNS over HTTPS
+     * or multi-connection read-ahead is on, or whenever the link has headers libVLC can't send
+     * (anything beyond Referer and User-Agent).
+     */
+    internal fun shouldProxyStream(
+        link: ExtractorLink,
+        headers: Map<String, String>,
+        fastBuffering: Boolean,
+        dohEnabled: Boolean,
+    ): Boolean {
+        if (!link.url.startsWith("http", ignoreCase = true)) return false
+        if (link.type != ExtractorLinkType.VIDEO && link.type != ExtractorLinkType.M3U8) return false
+        if (fastBuffering || dohEnabled || link.type == ExtractorLinkType.M3U8) return true
+        return headers.keys.any { !it.equals("referer", true) && !it.equals("user-agent", true) }
+    }
+
+    /** Next highest-ranked source that hasn't failed yet, for startup auto-fallback. */
+    internal fun nextUntriedSource(
+        links: List<ExtractorLink>,
+        preferredResolution: Int,
+        triedUrls: Set<String>,
+    ): ExtractorLink? = Resolution.sorted(links, preferredResolution).firstOrNull { it.url !in triedUrls }
+
+    /**
      * The address libVLC should open instead of [link], or null to open it directly (DASH,
      * torrents, local files, or the local server couldn't start). Ends earlier sessions: one
-     * video plays at a time.
+     * video plays at a time. When [readAhead] is false for a direct video, streams single-connection
+     * passthrough so DoH and all custom headers apply without 1 MB chunking overhead.
      */
-    fun urlFor(link: ExtractorLink, headers: Map<String, String>): String? {
+    fun urlFor(link: ExtractorLink, headers: Map<String, String>, readAhead: Boolean = true): String? {
         if (!link.url.startsWith("http", ignoreCase = true)) return null
         val session = when (link.type) {
-            ExtractorLinkType.VIDEO -> FileSession(link.url, headers)
+            ExtractorLinkType.VIDEO -> if (readAhead) FileSession(link.url, headers) else PassthroughSession(link.url, headers)
             ExtractorLinkType.M3U8 -> HlsSession(headers)
             else -> return null
         }
@@ -86,6 +123,7 @@ object StreamProxy {
         sessions[id] = session
         return when (session) {
             is FileSession -> "http://127.0.0.1:$port/f/$id"
+            is PassthroughSession -> "http://127.0.0.1:$port/p/$id"
             is HlsSession -> "http://127.0.0.1:$port/h/$id/p/${encode(link.url)}/index.m3u8"
         }
     }
@@ -101,6 +139,7 @@ object StreamProxy {
             val session = sessions[parts.getOrNull(1)]
             when {
                 session is FileSession && parts[0] == "f" -> session.serve(ex)
+                session is PassthroughSession && parts[0] == "p" -> session.serve(ex)
                 session is HlsSession && parts[0] == "h" && parts.size >= 4 -> {
                     val target = decode(parts[3])
                     if (parts[2] == "p") session.servePlaylist(ex, target, "http://127.0.0.1:${server!!.address.port}/h/${parts[1]}")
@@ -128,6 +167,59 @@ object StreamProxy {
 
     private sealed class Session {
         abstract fun close()
+    }
+
+    /**
+     * Single-connection passthrough for direct video links: forwards the exact Range/HEAD/GET
+     * request and every custom header through the DoH-enabled OkHttp client without 1 MB chunking.
+     */
+    private class PassthroughSession(val url: String, val headers: Map<String, String>) : Session() {
+        private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
+        @Volatile private var closed = false
+
+        fun serve(ex: HttpExchange) {
+            if (closed) { ex.sendResponseHeaders(503, -1); return }
+            val isHead = ex.requestMethod.equals("HEAD", ignoreCase = true)
+            val range = ex.requestHeaders.getFirst("Range")
+            val req = Request.Builder().url(url).apply {
+                headers.forEach { (k, v) -> runCatching { header(k, v) } }
+                if (range != null) header("Range", range)
+                if (isHead) head()
+            }.build()
+            val call = client.newCall(req)
+            activeCalls.add(call)
+            try {
+                if (closed) { call.cancel(); return }
+                call.execute().use { r ->
+                    r.header("Content-Type")?.let { ex.responseHeaders.add("Content-Type", it) }
+                    r.header("Content-Range")?.let { ex.responseHeaders.add("Content-Range", it) }
+                    r.header("Accept-Ranges")?.let { ex.responseHeaders.add("Accept-Ranges", it) }
+                    val len = r.body.contentLength()
+                    if (isHead || r.code == 204 || r.code == 304 || r.code == 416) {
+                        ex.sendResponseHeaders(r.code, -1)
+                        return
+                    }
+                    ex.sendResponseHeaders(r.code, if (len >= 0) len else 0L)
+                    val input = r.body.byteStream()
+                    val out = ex.responseBody
+                    val buf = ByteArray(64 * 1024)
+                    while (!closed) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                    }
+                    out.flush()
+                }
+            } finally {
+                activeCalls.remove(call)
+            }
+        }
+
+        override fun close() {
+            closed = true
+            activeCalls.forEach { it.cancel() }
+            activeCalls.clear()
+        }
     }
 
     /**
