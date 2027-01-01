@@ -63,14 +63,14 @@ class ComposeStabilityTest {
     }
 
     /**
-     * Extensions from the reports that use the Android app's CloudflareKiller / CommonActivity,
+     * Extensions from the reports that use the Android app's CloudflareKiller / CommonActivity / Application,
      * when installed here: they load, and their home page runs without a missing-class error
      * (network errors from the sites themselves are fine).
      */
     @Test
     fun androidAppClassesAreThere() {
         val root = File(System.getProperty("user.home"), ".cloudstream-desktop/plugins")
-        val files = root.walk().filter { it.name in setOf("Bollyflix.cs3", "Moviesmod.cs3", "Cinemacity.cs3") }.distinctBy { it.name }.toList()
+        val files = root.walk().filter { it.name in setOf("Bollyflix.cs3", "Moviesmod.cs3", "Cinemacity.cs3", "IndStream.cs3") }.distinctBy { it.name }.toList()
         if (files.isEmpty()) return
         val cache = Files.createTempDirectory("cs-android-classes-test")
         for (f in files) {
