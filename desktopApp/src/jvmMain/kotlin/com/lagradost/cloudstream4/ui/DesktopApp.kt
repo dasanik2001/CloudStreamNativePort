@@ -23,11 +23,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream4.player.ExternalPlayer
 import com.lagradost.cloudstream4.plugins.DesktopPlugins
 import com.lagradost.cloudstream4.plugins.DesktopRuntime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 
 enum class Tab(val label: String, val icon: String) {
     Home("Home", "⌂"),
@@ -54,6 +56,12 @@ object Startup {
     }
 }
 
+/** A request can open the player when its provider is loaded, or when playing a local download. */
+internal fun canOpenInPlayer(req: PlayerRequest, api: MainAPI?): Boolean {
+    val item = req.items.getOrNull(req.index) ?: return false
+    return api != null || item.localFile?.let(::File)?.isFile == true
+}
+
 @Composable
 fun DesktopApp() {
     var tab by remember { mutableStateOf(Tab.Home) }
@@ -67,14 +75,15 @@ fun DesktopApp() {
 
     PlayerHost.request?.let { req ->
         val api = Providers.byName(req.apiName)
+        val playable = canOpenInPlayer(req, api)
         val vlc = com.lagradost.cloudstream4.player.Vlc.state
-        if (api != null && vlc == com.lagradost.cloudstream4.player.Vlc.State.Loading) {
+        if (playable && vlc == com.lagradost.cloudstream4.player.Vlc.State.Loading) {
             PreparingPlayer(onCancel = { PlayerHost.request = null })
             return
         }
-        if (api != null && vlc == com.lagradost.cloudstream4.player.Vlc.State.Ready) {
+        if (playable && vlc == com.lagradost.cloudstream4.player.Vlc.State.Ready) {
             androidx.compose.runtime.key(req) {
-                com.lagradost.cloudstream4.player.PlayerScreen(api, req.items, req.index, req.show, onClose = { PlayerHost.request = null })
+                com.lagradost.cloudstream4.player.PlayerScreen(req.apiName, api, req.items, req.index, req.show, onClose = { PlayerHost.request = null })
             }
             return
         }
