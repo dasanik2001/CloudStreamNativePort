@@ -27,12 +27,13 @@ import java.nio.ByteBuffer
 object Vlc {
     val factory: MediaPlayerFactory? by lazy {
         runCatching {
-            bundledVlcDir()?.let { dir ->
-                // Point JNA and libVLC at the copy shipped inside the app bundle.
-                System.setProperty("jna.library.path", dir.resolve("lib").absolutePath)
-                System.setProperty("VLC_PLUGIN_PATH", dir.resolve("plugins").absolutePath)
-            }
-            if (bundledVlcDir() == null && !NativeDiscovery().discover()) return@runCatching null
+            // A copy bundled in the installer wins: vlcj's discovery checks jna.library.path first
+            // and then sets VLC_PLUGIN_PATH in the process environment (lib/../plugins on macOS,
+            // lib\\plugins on Windows). Otherwise it finds an installed VLC.
+            bundledVlcDir()?.let { System.setProperty("jna.library.path", it.resolve("lib").absolutePath) }
+            val discovery = NativeDiscovery()
+            if (!discovery.discover()) return@runCatching null
+            libVlcPath = discovery.discoveredPath()
             // Hardware decoding is libVLC's default (VideoToolbox on macOS, D3D11/DXVA on Windows).
             // --http-reconnect: many streaming hosts close the connection on a seek (range request);
             // without it libVLC stalls there instead of reconnecting.
@@ -41,6 +42,10 @@ object Vlc {
     }
 
     val available: Boolean get() = factory != null
+
+    /** Folder libVLC was loaded from, shown in Settings. */
+    var libVlcPath: String? = null
+        private set
 
     private fun bundledVlcDir(): File? =
         System.getProperty("compose.application.resources.dir")?.let(::File)?.resolve("vlc")?.takeIf { it.resolve("lib").isDirectory }

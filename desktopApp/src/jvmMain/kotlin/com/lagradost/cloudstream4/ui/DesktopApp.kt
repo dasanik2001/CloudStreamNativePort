@@ -107,7 +107,7 @@ private fun SettingsScreen() {
         ExternalPlayer.available.forEach { Text("• ${it.kind.label}: ${it.path}", style = MaterialTheme.typography.bodySmall) }
         Text("In-app player", style = MaterialTheme.typography.titleMedium)
         Text(
-            if (com.lagradost.cloudstream4.player.Vlc.available) "libVLC found: videos play inside the app."
+            if (com.lagradost.cloudstream4.player.Vlc.available) "libVLC loaded from ${com.lagradost.cloudstream4.player.Vlc.libVlcPath}: videos play inside the app."
             else "libVLC not found. Install VLC to play inside the app; until then videos open in an external player.",
             style = MaterialTheme.typography.bodySmall,
         )

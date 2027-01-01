@@ -32,51 +32,55 @@ licensed under [GPL-3.0](LICENSE), like upstream.
   install, update and delete. Extensions that need Android-only features show why they can't run.
 + **Android compatibility layer** (`androidShim/`): desktop stand-ins for the Android classes
   extensions call.
-+ **In-app player** on libVLC: source picker, subtitles with sync, audio tracks, speed, resize,
++ **In-app player** on libVLC, bundled in the installers: source picker, subtitles with sync, audio tracks, speed, resize,
   next episode, resume, and a preferred resolution (1080p by default).
 + **External players**: any source can be opened in VLC, IINA or mpv, or its link copied.
-+ **App icon** matching the Android app, and installers for macOS (`.dmg`) and Windows (`.msi`).
++ **App icon** matching the Android app, and self-contained installers for macOS (`.dmg`) and
+  Windows (`.msi`): Java and libVLC are included, so nothing else needs installing.
 
 <a id="desktop_mac"></a>
 
 ## Using it on macOS
 
-Requirements: a Mac with **Apple silicon** (M1 or newer). Java is bundled; you don't need
-to install it. Intel Macs: build from source on an Intel Mac for now.
+Requirements: a Mac with Apple silicon (M1 or newer) or Intel. Nothing else: Java and the video
+player engine are bundled.
 
-1. Install [VLC](https://www.videolan.org/vlc/) into `/Applications`. The in-app player uses it;
-   without VLC, videos open in an external player instead.
-2. Get `CloudStream-<version>.dmg`: from this repository's
-   [Releases](https://github.com/dasanik2001/CloudStreamNativePort/releases) once one is published,
-   or build it yourself with `./gradlew :desktopApp:packageDmg` (see [Building from source](#desktop_build)).
-3. Open the `.dmg` and drag **CloudStream** into **Applications**.
-4. The app isn't signed with an Apple Developer ID yet, so the first launch is blocked by
+1. Download from this repository's
+   [Releases](https://github.com/dasanik2001/CloudStreamNativePort/releases):
+   `CloudStream-<version>-macos-arm64.dmg` for Apple silicon, `…-macos-x64.dmg` for Intel.
+2. Open the `.dmg` and drag **CloudStream** into **Applications**.
+3. The app isn't signed with an Apple Developer ID yet, so the first launch is blocked by
    Gatekeeper. Either right-click **CloudStream** in Applications → **Open** → **Open**, or run:
    ```bash
    xattr -dr com.apple.quarantine /Applications/CloudStream.app
    ```
-5. Add a repository and install extensions (see [Adding extensions](#desktop_extensions)).
+4. Add a repository and install extensions (see [Adding extensions](#desktop_extensions)).
 
 <a id="desktop_windows"></a>
 
 ## Using it on Windows
 
-Requirements: Windows 10 or 11, 64-bit.
+Requirements: Windows 10 or 11, 64-bit (x64 or ARM64). Nothing else: Java and the video player
+engine are bundled.
 
-1. Install **64-bit** [VLC](https://www.videolan.org/vlc/) for the in-app player.
-2. **Installer:** when a `.msi` is published under
-   [Releases](https://github.com/dasanik2001/CloudStreamNativePort/releases), run it. It isn't
-   code-signed yet, so SmartScreen shows "Windows protected your PC": click **More info** →
-   **Run anyway**. The installer bundles Java.
-3. **Until then, run from source:** install a 64-bit JDK 17 or newer (for example
-   [Eclipse Temurin](https://adoptium.net/)) and [Git](https://git-scm.com/), then in PowerShell:
-   ```powershell
-   git clone https://github.com/dasanik2001/CloudStreamNativePort.git
-   cd CloudStreamNativePort
-   .\gradlew.bat :desktopApp:run
-   ```
-   To build the installer yourself, see [Building from source](#desktop_build). The Windows build
-   hasn't been tested on a Windows machine yet; reports are welcome.
+1. Download from this repository's
+   [Releases](https://github.com/dasanik2001/CloudStreamNativePort/releases):
+   `CloudStream-<version>-windows-x64.msi` for most PCs, `…-windows-arm64.msi` for Windows on ARM
+   (Snapdragon, Surface Pro X).
+2. Run it. It isn't code-signed yet, so SmartScreen shows "Windows protected your PC": click
+   **More info** → **Run anyway**.
+3. Add a repository and install extensions (see [Adding extensions](#desktop_extensions)).
+
+**Run from source instead:** install a 64-bit JDK 17 or newer (for example
+[Eclipse Temurin](https://adoptium.net/)) and [Git](https://git-scm.com/), then in PowerShell:
+```powershell
+git clone https://github.com/dasanik2001/CloudStreamNativePort.git
+cd CloudStreamNativePort
+.\gradlew.bat :desktopApp:run
+```
+
+Running from source uses an installed VLC (64-bit) for the player. The Windows installers haven't
+been tested on a Windows machine yet; reports are welcome.
 
 <a id="desktop_extensions"></a>
 
@@ -134,8 +138,8 @@ App data (extensions, settings, watch progress) is stored in `~/.cloudstream-des
 | Home, Search, Details, resume progress | Library and bookmarks |
 | Installing, updating, deleting extensions | Downloads |
 | In-app player and external players | Account sync (Simkl, AniList, MAL) |
-| macOS Apple silicon `.dmg` | Signed and notarized installers |
-| Windows `.msi` (build only, untested) | Extensions that need a WebView or Android UI |
+| macOS `.dmg` (Apple silicon, Intel) with bundled libVLC | Signed and notarized installers |
+| Windows `.msi` (x64, ARM64), untested on Windows | Extensions that need a WebView or Android UI |
 
 About 90% of the extensions tested (71 of 79) load on desktop.
 
@@ -152,7 +156,9 @@ You need a JDK 17 or newer. No Android SDK is needed.
 .\gradlew.bat :desktopApp:packageMsi               # Windows installer (on Windows, needs WiX 3)
 ```
 
-Installers are built for the machine's own architecture and can't be cross-built. With a Homebrew
+Installers are built for the machine's own architecture and can't be cross-built. To bundle
+libVLC as the release workflow does, run `port/tools/fetch-vlc.sh macos-arm64` (or `macos-x64`,
+`windows-x64`, `windows-arm64`) before packaging; without it, the app uses an installed VLC. With a Homebrew
 JDK, add `-Pcompose.desktop.packaging.checkJdkVendor=false` when packaging. Details, smoke tests
 and architecture notes are in [`port/README.md`](port/README.md).
 

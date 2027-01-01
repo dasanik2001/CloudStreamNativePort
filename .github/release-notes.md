@@ -9,7 +9,7 @@ Desktop port of CloudStream for macOS and Windows. Test build: the installers ar
 | Windows PC (most) | `CloudStream-…-windows-x64.msi` |
 | Windows on ARM (Snapdragon / Surface Pro X) | `CloudStream-…-windows-arm64.msi` |
 
-Java is included. Install **[VLC](https://www.videolan.org/vlc/)** (64-bit on Windows) for the in-app player; without it, videos open in an external player.
+Nothing else to install: Java and the video player engine (libVLC from VideoLAN) are included.
 
 ## Installing
 

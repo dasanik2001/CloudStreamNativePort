@@ -46,6 +46,12 @@ jobs:
         shell: bash
         run: ./gradlew --no-daemon :androidShim:jvmTest :desktopApp:jvmTest
 
+      - name: Bundle libVLC
+        # VideoLAN's official build for this platform, checked against a pinned SHA-256, so the
+        # installer plays video without a separately installed VLC.
+        shell: bash
+        run: bash port/tools/fetch-vlc.sh ${{ matrix.name }}
+
       - name: Package
         shell: bash
         run: >

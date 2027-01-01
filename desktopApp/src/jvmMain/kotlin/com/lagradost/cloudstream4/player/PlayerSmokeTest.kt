@@ -18,7 +18,7 @@ import kotlin.system.exitProcess
  */
 fun main(args: Array<String>): Unit = runBlocking {
     DesktopRuntime.init()
-    println("LIBVLC ${if (Vlc.available) "found" else "MISSING"}")
+    println("LIBVLC ${if (Vlc.available) "found at ${Vlc.libVlcPath}" else "MISSING"}")
     if (!Vlc.available) exitProcess(1)
     val loaded = DesktopPlugins.load(File(args[0]))
     println("LOAD $loaded".take(300))

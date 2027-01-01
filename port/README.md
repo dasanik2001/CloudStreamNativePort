@@ -26,9 +26,13 @@ the video or a file, with sync delay; audio tracks; speed 0.25–2×; Fit/Zoom/S
 next episode; full screen; resume. Shortcuts: Space play/pause, ←/→ 10 s, ↑/↓ volume, M mute,
 F full screen, Z/X subtitle sync ±0.1 s, R resize, N next, Esc back.
 
-The player uses the libVLC of an installed VLC (macOS: `/Applications/VLC.app`; Windows: VLC in
-Program Files). Without VLC, videos open in an external player instead. Bundling libVLC in the
-installer is not done yet.
+The player uses libVLC. Installers bundle it: `port/tools/fetch-vlc.sh <target>` downloads
+VideoLAN's official VLC 3.0.24 for the platform, checks its pinned SHA-256, and copies the libraries
+and plugins to `desktopApp/build/vlc-resources/common/vlc`, which packaging puts in the app's
+resources (`compose.application.resources.dir/vlc`). At startup a bundled copy wins; otherwise the
+app uses an installed VLC, and without either, videos open in an external player. Bundling adds
+about 40 MB to the `.dmg`. libVLC is LGPL-2.1+ (some plugins GPL-2.0+); its notice ships as
+`vlc/VLC-NOTICE.txt`.
 
 Not done yet: library and bookmarks, downloads, account sync (Simkl/AniList/MAL report "signed
 out"), WebView-based sources. See PORT_PLAN.md.

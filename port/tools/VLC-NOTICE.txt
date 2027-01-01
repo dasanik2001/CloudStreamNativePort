@@ -1,0 +1,5 @@
+This folder contains libVLC and its plugins from VLC media player 3.0.24, built and published by
+VideoLAN (https://www.videolan.org/vlc/). libVLC is licensed under the GNU Lesser General Public
+License v2.1 or later; some plugins are licensed under the GNU General Public License v2 or later.
+Source code: https://download.videolan.org/pub/videolan/vlc/3.0.24/vlc-3.0.24.tar.xz
+VLC is a trademark of VideoLAN.

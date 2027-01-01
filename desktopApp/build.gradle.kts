@@ -80,6 +80,12 @@ compose.desktop {
                 "jdk.zipfs", "jdk.crypto.ec", "java.naming",
             )
 
+            // libVLC for the in-app player, when port/tools/fetch-vlc.sh has prepared it for this
+            // platform; installers then need no separately installed VLC. Ends up in
+            // compose.application.resources.dir/vlc.
+            val vlcResources = layout.buildDirectory.dir("vlc-resources").get().asFile
+            if (vlcResources.resolve("common/vlc").isDirectory) appResourcesRootDir.set(vlcResources)
+
             val iconsRoot = project.file("desktop-icons")
             macOS {
                 // Same artwork as the Android launcher icon; see desktop-icons/README.md.
