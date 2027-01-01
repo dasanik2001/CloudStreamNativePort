@@ -66,7 +66,8 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "CloudStream"
-            packageVersion = "1.0.0"
+            // Set by the release workflow from the tag (v1.2.3 -> 1.2.3); MAJOR.MINOR.BUILD with MAJOR > 0 for .msi.
+            packageVersion = (project.findProperty("appVersion") as String?) ?: "1.0.0"
 
             // Java modules bundled into the trimmed runtime. The first six come from
             // `./gradlew :desktopApp:suggestRuntimeModules`; the rest are used only by
