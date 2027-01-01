@@ -224,6 +224,12 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
     val tried = remember(item) { mutableStateListOf<String>() }
     var retries by remember(current) { mutableIntStateOf(0) }
     var retryIn by remember(current) { mutableStateOf<Int?>(null) }
+    // A retry that is still loading after 5 s offers "Try next source" instead of making you wait.
+    var offerSkip by remember(current) { mutableStateOf(false) }
+    LaunchedEffect(retries, vlc.buffering, vlc.error) {
+        offerSkip = false
+        if (retries > 0 && vlc.buffering && vlc.error == null) { delay(5000); offerSkip = true }
+    }
     LaunchedEffect(vlc.error, current) {
         val cur = current ?: return@LaunchedEffect
         if (cur.url !in tried) tried.add(cur.url)
@@ -294,13 +300,14 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
             current == null && links.isEmpty() -> linksError?.let { "No sources: $it" } ?: "No playable sources found"
             vlc.error != null && retryIn != null -> "Source didn't answer, retrying in ${retryIn}s ($retries of $SOURCE_RETRIES)"
             vlc.error != null -> vlc.error
+            offerSkip -> "Still trying this source ($retries of $SOURCE_RETRIES)…"
             else -> null
         }
         if (status != null || (vlc.buffering && current != null)) {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (vlc.error == null && !(linksDone && links.isEmpty())) CircularProgressIndicator()
                 status?.let { Text(it, color = Color.White) }
-                if (vlc.error != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (vlc.error != null || offerSkip) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { nextSource() }) { Text("Try next source") }
                     Button(onClick = { panel = Panel.Sources; showControls = true }) { Text("Choose source") }
                 }
