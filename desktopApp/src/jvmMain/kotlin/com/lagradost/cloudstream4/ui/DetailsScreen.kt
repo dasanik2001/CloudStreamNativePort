@@ -157,6 +157,13 @@ private fun LoadedDetails(data: LoadResponse, onPlay: (List<Playable>, Int) -> U
                             tags.take(12).forEach { AssistChip(onClick = {}, label = { Text(it) }) }
                         }
                     }
+                    BookmarkButton(
+                        Library.Entry(
+                            apiName = data.apiName, url = data.url, name = data.name,
+                            posterUrl = data.posterUrl, posterHeaders = data.posterHeaders.orEmpty(),
+                            type = data.type.name, year = data.year,
+                        ),
+                    )
                     data.plot?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                     when (data) {
                         is MovieLoadResponse -> MovieButtons(data.apiName, Playable(data.name, data.dataUrl), onPlay)

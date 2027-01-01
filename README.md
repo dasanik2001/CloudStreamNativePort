@@ -5,8 +5,8 @@ for **macOS** and **Windows**. It runs the same CloudStream extensions (`.cs3`) 
 with a desktop interface and a built-in video player. It keeps upstream's full history and is
 licensed under [GPL-3.0](LICENSE), like upstream.
 
-> **Status: early.** Browsing, search, extensions and playback work. Library and bookmarks,
-> downloads and account sync are not ported yet (see [What works](#desktop_status)).
+> **Status: early.** Browsing, search, library, extensions and playback work. Downloads and
+> account sync are not ported yet (see [What works](#desktop_status)).
 
 **⚠️ The app provides no video sources by itself; you add them by installing extensions.**
 
@@ -24,8 +24,10 @@ licensed under [GPL-3.0](LICENSE), like upstream.
 
 ## What the port adds
 
-+ **Desktop app** (`desktopApp/`): Home (each provider's home page), Search (all providers at once),
-  title details with seasons, episodes and resume progress, Extensions, and Settings. Built with
++ **Desktop app** (`desktopApp/`): Home (each provider's home page, remembered), Search (all
+  providers at once, with recent searches), Library (bookmarks by status: Watching, Plan to watch,
+  On hold, Dropped, Completed), title details with seasons, episodes and resume progress,
+  Extensions, and Settings. Built with
   Compose Multiplatform on the JVM, reusing upstream's shared code.
 + **Extension loader**: installs extensions from any CloudStream repository (URL, `cloudstreamrepo://`
   link or short code), converts their Android code for the desktop once and caches it, with
@@ -135,8 +137,9 @@ App data (extensions, settings, watch progress) is stored in `~/.cloudstream-des
 
 | Works | Not yet |
 |---|---|
-| Home, Search, Details, resume progress | Library and bookmarks |
-| Installing, updating, deleting extensions | Downloads |
+| Home, Search with history, Details, resume progress | Downloads |
+| Library and bookmarks | Subscriptions and "continue watching" row |
+| Installing, updating, deleting extensions | |
 | In-app player and external players | Account sync (Simkl, AniList, MAL) |
 | macOS `.dmg` (Apple silicon, Intel) with bundled libVLC | Signed and notarized installers |
 | Windows `.msi` (x64, ARM64), untested on Windows | Extensions that need a WebView or Android UI |

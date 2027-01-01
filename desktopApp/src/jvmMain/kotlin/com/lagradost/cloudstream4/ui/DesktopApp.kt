@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 enum class Tab(val label: String, val icon: String) {
     Home("Home", "⌂"),
     Search("Search", "⌕"),
+    Library("Library", "☆"),
     Extensions("Extensions", "⧉"),
     Settings("Settings", "⚙"),
 }
@@ -90,6 +91,7 @@ fun DesktopApp() {
                 else -> when (tab) {
                     Tab.Home -> HomeScreen(open, onGoToExtensions = { tab = Tab.Extensions })
                     Tab.Search -> SearchScreen(open)
+                    Tab.Library -> LibraryScreen(onOpen = { stack.add(it) })
                     Tab.Extensions -> ExtensionsScreen()
                     Tab.Settings -> SettingsScreen()
                 }

@@ -16,7 +16,8 @@ What the port adds to upstream: `androidShim/` (new module), `desktopApp/src/jvm
 
 ## Current state
 
-The app has Home (provider home pages), Search (all providers at once), title Details with
+The app has Home (provider home pages), Search (all providers at once, with recent searches),
+Library (bookmarks by status, in `library.json`), title Details with
 seasons, episodes and resume progress, an in-app player, Extensions (add repositories, install,
 update, delete) and a basic Settings page. Extensions and progress live in `~/.cloudstream-desktop/`.
 
@@ -34,7 +35,7 @@ app uses an installed VLC, and without either, videos open in an external player
 about 40 MB to the `.dmg`. libVLC is LGPL-2.1+ (some plugins GPL-2.0+); its notice ships as
 `vlc/VLC-NOTICE.txt`.
 
-Not done yet: library and bookmarks, downloads, account sync (Simkl/AniList/MAL report "signed
+Not done yet: downloads, account sync (Simkl/AniList/MAL report "signed
 out"), WebView-based sources. See PORT_PLAN.md.
 
 ## Requirements
