@@ -13,6 +13,7 @@ kotlin {
         }
         jvmMain.dependencies {
             implementation(project(":library"))
+            implementation(libs.nicehttp) // okhttp3, for CloudflareKiller
         }
         jvmTest.dependencies {
             implementation(libs.kotlin.test)

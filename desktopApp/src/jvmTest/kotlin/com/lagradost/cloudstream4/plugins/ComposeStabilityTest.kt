@@ -61,4 +61,36 @@ class ComposeStabilityTest {
         assertTrue(r is DesktopPluginLoader.LoadResult.Success, (r as? DesktopPluginLoader.LoadResult.Failure)?.reason)
         println("Film4K loaded: ${r.plugin.manifest.name}")
     }
+
+    /**
+     * Extensions from the reports that use the Android app's CloudflareKiller / CommonActivity,
+     * when installed here: they load, and their home page runs without a missing-class error
+     * (network errors from the sites themselves are fine).
+     */
+    @Test
+    fun androidAppClassesAreThere() {
+        val root = File(System.getProperty("user.home"), ".cloudstream-desktop/plugins")
+        val files = root.walk().filter { it.name in setOf("Bollyflix.cs3", "Moviesmod.cs3", "Cinemacity.cs3") }.distinctBy { it.name }.toList()
+        if (files.isEmpty()) return
+        val cache = Files.createTempDirectory("cs-android-classes-test")
+        for (f in files) {
+            val r = DesktopPluginLoader(cache).load(f)
+            assertTrue(r is DesktopPluginLoader.LoadResult.Success, "${f.name}: ${(r as? DesktopPluginLoader.LoadResult.Failure)?.reason}")
+        }
+        val apis = synchronized(com.lagradost.cloudstream3.APIHolder.allProviders) { com.lagradost.cloudstream3.APIHolder.allProviders.toList() }
+        val names = listOf("BollyFlix", "Moviesmod", "CinemaCity")
+        for (api in apis.filter { a -> names.any { it.equals(a.name, true) } }) {
+            val result = runCatching {
+                kotlinx.coroutines.runBlocking {
+                    kotlinx.coroutines.withTimeout(60_000) {
+                        val page = api.mainPage.firstOrNull() ?: return@withTimeout null
+                        api.getMainPage(1, com.lagradost.cloudstream3.MainPageRequest(page.name, page.data, false))
+                    }
+                }
+            }
+            val err = result.exceptionOrNull()
+            println("${api.name}: ${err?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "home page OK (${result.getOrNull()?.items?.sumOf { it.list.size }} items)"}")
+            assertTrue(err !is NoClassDefFoundError && err?.cause !is NoClassDefFoundError && err !is NoSuchMethodError, "${api.name}: $err")
+        }
+    }
 }
