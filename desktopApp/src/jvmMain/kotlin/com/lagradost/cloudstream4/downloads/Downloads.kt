@@ -68,7 +68,17 @@ data class DownloadEntry(
     val segmentsTotal: Int = 0,
     val error: String? = null,
     val added: Long = System.currentTimeMillis(),
+    /**
+     * Queued as part of a season: the source is picked when the download starts (links expire),
+     * at the preferred resolution, moving on to the next source if one fails.
+     */
+    val autoSource: Boolean = false,
+    /** Sources an automatic download already tried and gave up on. */
+    val triedUrls: List<String> = emptyList(),
 ) {
+    /** An automatic download whose source hasn't been picked yet. */
+    fun needsSource() = url.isBlank()
+
     fun isPlayable() = status == DownloadStatus.Done && File(file).isFile
 
     /** 0..1, or null while the size isn't known yet. */
@@ -100,6 +110,7 @@ object Downloads {
 
     private const val MAX_ACTIVE = 2
     private const val HLS_CONNECTIONS = 3
+    private const val AUTO_TRIES = 3
 
     /** Android rejects smaller "videos" too: they're error pages, not files. */
     private const val MIN_VIDEO_BYTES = 10L shl 20
@@ -133,25 +144,84 @@ object Downloads {
     ) {
         require(supports(link)) { "${link.type} sources can't be downloaded" }
         get(id)?.let { delete(it.id) }
+        val entry = DownloadEntry(
+            id = id, apiName = apiName, showUrl = showUrl, showName = showName, title = title, data = data,
+            posterUrl = posterUrl, posterHeaders = posterHeaders, linkName = "", url = "", isHls = false, file = "",
+        ).withSource(link, subtitle)
+        synchronized(lock) { entries.add(0, entry) }
+        flush(force = true)
+        pump()
+    }
+
+    /** One episode of a season download: see [DownloadEntry.autoSource]. */
+    data class SeasonItem(val id: String, val title: String, val data: String)
+
+    /**
+     * Queues every episode in [items] that isn't downloaded or downloading yet; [MAX_ACTIVE] run at
+     * once, in episode order. Returns how many were queued.
+     */
+    fun startSeason(
+        apiName: String, showUrl: String, showName: String, posterUrl: String?, posterHeaders: Map<String, String>,
+        items: List<SeasonItem>,
+    ): Int {
+        val now = System.currentTimeMillis()
+        val added = items.filter { item ->
+            val e = get(item.id)
+            e == null || e.status == DownloadStatus.Failed || (e.status == DownloadStatus.Done && !e.isPlayable())
+        }
+        added.forEachIndexed { i, item ->
+            get(item.id)?.let { delete(it.id) }
+            val entry = DownloadEntry(
+                id = item.id, apiName = apiName, showUrl = showUrl, showName = showName, title = item.title, data = item.data,
+                posterUrl = posterUrl, posterHeaders = posterHeaders, linkName = "Source picked when it starts",
+                url = "", isHls = false, file = "", autoSource = true,
+                added = now + i, // keeps episode order: the queue runs oldest first
+            )
+            synchronized(lock) { entries.add(0, entry) }
+        }
+        flush(force = true)
+        pump()
+        return added.size
+    }
+
+    /** This entry pointed at [link]: file name, headers and subtitle filled in. */
+    private fun DownloadEntry.withSource(link: ExtractorLink, subtitle: SubtitleFile?): DownloadEntry {
         val isHls = link.type == ExtractorLinkType.M3U8
         val dir = File(folder, safeName(showName))
         val base = if (title == showName) safeName(title) else safeName(title.removePrefix("$showName · "))
         val ext = if (isHls) "ts" else videoExtension(link.url)
-        val file = uniqueFile(dir, base, ext)
         val headers = buildMap {
             putAll(link.headers)
             if (link.referer.isNotBlank() && keys.none { it.equals("referer", true) }) put("Referer", link.referer)
             if (keys.none { it.equals("user-agent", true) }) put("User-Agent", USER_AGENT)
         }
-        val entry = DownloadEntry(
-            id = id, apiName = apiName, showUrl = showUrl, showName = showName, title = title, data = data,
-            posterUrl = posterUrl, posterHeaders = posterHeaders, linkName = link.name.lines().first(),
-            url = link.url, isHls = isHls, headers = headers, quality = link.quality, file = file.absolutePath,
+        return copy(
+            linkName = link.name.lines().first(), url = link.url, isHls = isHls, headers = headers, quality = link.quality,
+            file = uniqueFile(dir, base, ext).absolutePath,
             subtitleUrl = subtitle?.url, subtitleHeaders = subtitle?.headers.orEmpty(),
+            bytesDone = 0, bytesTotal = 0, segmentsDone = 0, segmentsTotal = 0,
         )
-        synchronized(lock) { entries.add(0, entry) }
-        flush(force = true)
-        pump()
+    }
+
+    /**
+     * Finds sources for an automatic download. Set by the app (it needs the loaded extensions);
+     * returns the links and an English subtitle, if any.
+     */
+    @Volatile
+    var sourceFinder: (suspend (apiName: String, data: String) -> Pair<List<ExtractorLink>, SubtitleFile?>)? = null
+
+    /** Picks the best untried source for [id] at the preferred resolution; false when none is left. */
+    private suspend fun pickSource(id: String): Boolean {
+        val e = get(id) ?: return false
+        val finder = sourceFinder ?: throw IOException("extensions aren't loaded yet")
+        update(id, force = true) { it.copy(linkName = "Finding a source…") }
+        val (links, subtitle) = finder(e.apiName, e.data)
+        val best = com.lagradost.cloudstream4.player.Resolution.sorted(
+            links.filter { supports(it) && it.url !in e.triedUrls },
+            com.lagradost.cloudstream4.player.PlayerSettings.preferredResolution,
+        ).firstOrNull() ?: return false
+        update(id, force = true) { it.withSource(best, subtitle) }
+        return true
     }
 
     fun pause(id: String) {
@@ -161,7 +231,13 @@ object Downloads {
     }
 
     fun resume(id: String) {
-        update(id, force = true) { if (it.status == DownloadStatus.Paused || it.status == DownloadStatus.Failed) it.copy(status = DownloadStatus.Queued, error = null) else it }
+        update(id, force = true) {
+            when {
+                it.status == DownloadStatus.Failed && it.autoSource -> it.copy(status = DownloadStatus.Queued, error = null, url = "", triedUrls = emptyList())
+                it.status == DownloadStatus.Paused || it.status == DownloadStatus.Failed -> it.copy(status = DownloadStatus.Queued, error = null)
+                else -> it
+            }
+        }
         pump()
     }
 
@@ -170,9 +246,9 @@ object Downloads {
         jobs.remove(id)?.cancel()
         val e = synchronized(lock) { entries.firstOrNull { it.id == id }?.also { entries.remove(it) } } ?: return
         speeds.remove(id)
-        File(e.file).delete()
+        if (e.file.isNotBlank()) File(e.file).delete()
         e.subtitleFile?.let { File(it).delete() }
-        File(e.file).parentFile?.takeIf { it.isDirectory && it.list().isNullOrEmpty() }?.delete()
+        if (e.file.isNotBlank()) File(e.file).parentFile?.takeIf { it.isDirectory && it.list().isNullOrEmpty() }?.delete()
         flush(force = true)
         pump()
     }
@@ -186,8 +262,10 @@ object Downloads {
             update(e.id, force = true) { it.copy(status = DownloadStatus.Downloading) }
             jobs[e.id] = scope.launch {
                 try {
-                    downloadSubtitle(e)
-                    if (e.isHls) downloadHls(e.id) else downloadFile(e.id)
+                    if (e.autoSource) downloadAuto(e.id) else {
+                        downloadSubtitle(e)
+                        if (e.isHls) downloadHls(e.id) else downloadFile(e.id)
+                    }
                     update(e.id, force = true) { it.copy(status = DownloadStatus.Done, error = null) }
                 } catch (c: CancellationException) {
                     throw c
@@ -203,6 +281,31 @@ object Downloads {
                 }
             }
         }
+    }
+
+    /**
+     * An automatic download: picks a source if it has none, downloads it, and on failure moves on
+     * to the next best source, up to [AUTO_TRIES] sources. A partly downloaded source is resumed.
+     */
+    private suspend fun downloadAuto(id: String) {
+        var last: Throwable? = null
+        repeat(AUTO_TRIES) {
+            val e = get(id) ?: return
+            if (e.needsSource() && !pickSource(id)) throw IOException(last?.message?.let { "no other source worked (last: $it)" } ?: "no downloadable source found")
+            val current = get(id) ?: return
+            try {
+                downloadSubtitle(current)
+                if (current.isHls) downloadHls(id) else downloadFile(id)
+                return
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                last = t
+                File(current.file).delete()
+                update(id, force = true) { it.copy(url = "", triedUrls = it.triedUrls + it.url, linkName = "Trying another source…") }
+            }
+        }
+        throw IOException("${AUTO_TRIES} sources failed (last: ${last?.message})")
     }
 
     private suspend fun downloadSubtitle(e: DownloadEntry) {

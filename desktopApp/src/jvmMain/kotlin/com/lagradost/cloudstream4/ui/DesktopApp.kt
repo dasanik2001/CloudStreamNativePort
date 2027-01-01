@@ -61,7 +61,11 @@ fun DesktopApp() {
     val stack = remember { mutableStateListOf<DetailsTarget>() }
     // Outlives individual tabs, so a search keeps running while the player or another tab is open.
     val searchScope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { com.lagradost.cloudstream4.player.Vlc.warmUp(); Startup.run() }
+    LaunchedEffect(Unit) {
+        com.lagradost.cloudstream4.player.Vlc.warmUp()
+        com.lagradost.cloudstream4.downloads.installSourceFinder()
+        Startup.run()
+    }
 
     val open: (com.lagradost.cloudstream3.SearchResponse) -> Unit = { stack.add(it.target()) }
 

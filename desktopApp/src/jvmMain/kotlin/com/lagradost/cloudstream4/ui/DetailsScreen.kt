@@ -171,6 +171,7 @@ private fun LoadedDetails(
     val seasons = remember(episodes) { episodes.mapNotNull { it.season }.distinct().sorted() }
     var season by remember(data, group) { mutableStateOf(seasons.firstOrNull()) }
     val shown = if (season == null) episodes else episodes.filter { it.season == season }
+    var confirmSeason by remember(data) { mutableStateOf(false) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
         item {
@@ -229,6 +230,9 @@ private fun LoadedDetails(
                     if (seasons.size > 1) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         seasons.forEach { s -> FilterChip(selected = s == season, onClick = { season = s }, label = { Text("Season $s") }) }
                     }
+                    if (shown.isNotEmpty()) OutlinedButton(onClick = { confirmSeason = true }) {
+                        Text(if (season != null) "⤓  Download season $season" else "⤓  Download all episodes")
+                    }
                 }
             }
             val playables = shown.map { ep -> Playable("${data.name} · ${episodeLabel(ep)}", ep.data, downloadedFile(data.apiName, ep.data)) }
@@ -260,6 +264,36 @@ private fun LoadedDetails(
         data.recommendations?.takeIf { it.isNotEmpty() }?.let { recs ->
             item { Box(Modifier.padding(top = 16.dp)) { PosterRow("Recommended", recs, false, onOpen) } }
         }
+    }
+    if (confirmSeason) {
+        val items = shown.mapIndexed { i, ep ->
+            com.lagradost.cloudstream4.downloads.Downloads.SeasonItem(WatchProgress.key(data.apiName, ep.data), "${data.name} · ${episodeLabel(ep)}", ep.data)
+        }
+        val waiting = items.count { com.lagradost.cloudstream4.downloads.Downloads.get(it.id).let { e ->
+            e == null || e.status == com.lagradost.cloudstream4.downloads.DownloadStatus.Failed ||
+                (e.status == com.lagradost.cloudstream4.downloads.DownloadStatus.Done && !e.isPlayable()) } }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmSeason = false },
+            title = { Text(if (season != null) "Download season $season?" else "Download all episodes?") },
+            text = {
+                Text(
+                    if (waiting == 0) "Every episode here is already downloaded or in the Downloads queue."
+                    else "$waiting of ${items.size} episodes will be queued, 2 downloading at a time. Each picks its own " +
+                        "source when it starts, at your preferred resolution " +
+                        "(${com.lagradost.cloudstream4.player.Resolution.label(com.lagradost.cloudstream4.player.PlayerSettings.preferredResolution)}), " +
+                        "and tries another source if one fails. Follow them in the Downloads tab."
+                )
+            },
+            confirmButton = {
+                Button(enabled = waiting > 0, onClick = {
+                    com.lagradost.cloudstream4.downloads.Downloads.startSeason(
+                        data.apiName, data.url, data.name, data.posterUrl, data.posterHeaders.orEmpty(), items,
+                    )
+                    confirmSeason = false
+                }) { Text("Download $waiting") }
+            },
+            dismissButton = { TextButton(onClick = { confirmSeason = false }) { Text("Cancel") } },
+        )
     }
 }
 

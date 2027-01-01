@@ -28,11 +28,14 @@ class DownloadsTest {
     private val video = ByteArray(12 shl 20) { (it * 31 + it / 7).toByte() }
     private val segments = List(5) { s -> ByteArray(300) { (s * 50 + it - 128).toByte() } }
     private var firstFullRequest = true
+    private val running = java.util.concurrent.atomic.AtomicInteger()
+    private val maxRunning = java.util.concurrent.atomic.AtomicInteger()
     private lateinit var server: HttpServer
     private val base get() = "http://127.0.0.1:${server.address.port}"
 
     @BeforeTest fun start() {
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = java.util.concurrent.Executors.newCachedThreadPool()
         server.createContext("/video.mp4") { ex ->
             val from = ex.requestHeaders.getFirst("Range")?.removePrefix("bytes=")?.substringBefore('-')?.toInt() ?: 0
             ex.responseHeaders.add("Content-Type", "video/mp4")
@@ -41,6 +44,15 @@ class DownloadsTest {
             // The first full request drops after 3 MB, like a flaky host; the download must resume.
             val end = if (from == 0 && firstFullRequest) { firstFullRequest = false; 3 shl 20 } else video.size
             runCatching { ex.responseBody.write(video, from, end - from); ex.responseBody.flush() }
+            ex.close()
+        }
+        server.createContext("/ep/") { ex -> // a season's episodes, slow enough to see how many run at once
+            val now = running.incrementAndGet()
+            maxRunning.accumulateAndGet(now) { x, y -> maxOf(x, y) }
+            ex.responseHeaders.add("Content-Type", "video/mp4")
+            ex.sendResponseHeaders(200, video.size.toLong())
+            runCatching { for (off in video.indices step (1 shl 20)) { ex.responseBody.write(video, off, minOf(1 shl 20, video.size - off)); Thread.sleep(40) } }
+            running.decrementAndGet()
             ex.close()
         }
         server.createContext("/tiny.mp4") { ex ->
@@ -105,5 +117,36 @@ class DownloadsTest {
         assertEquals("S1 E2_ Who_ What_", Downloads.safeName("S1 E2: Who? What*"))
         assertEquals("mkv", Downloads.videoExtension("https://x/a/file.MKV?token=1"))
         assertEquals("mp4", Downloads.videoExtension("https://x/stream/12345"))
+    }
+
+    @Test
+    fun seasonDownloadsTwoAtATimeInOrderAndSkipsABrokenSource() = runBlocking {
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        Downloads.sourceFinder = { _, data ->
+            asked += data
+            // The 1080p source is an error page; the 720p one works.
+            listOf(
+                newExtractorLink("Bad", "Bad 1080p", "$base/tiny.mp4?$data", ExtractorLinkType.VIDEO) { quality = 1080 },
+                newExtractorLink("Good", "Good 720p", "$base/ep/$data.mp4", ExtractorLinkType.VIDEO) { quality = 720 },
+            ) to null
+        }
+        val items = (1..5).map { Downloads.SeasonItem("s1e$it", "Show · S1 E$it", "e$it") }
+        assertEquals(5, Downloads.startSeason("TestApi", "$base/show", "Show", null, emptyMap(), items))
+        val deadline = System.currentTimeMillis() + 90_000
+        while (System.currentTimeMillis() < deadline && items.any { Downloads.get(it.id)?.status != DownloadStatus.Done }) {
+            assertTrue(Downloads.entries.count { it.status == DownloadStatus.Downloading } <= 2)
+            assertTrue(items.none { Downloads.get(it.id)?.status == DownloadStatus.Failed }, Downloads.entries.toString())
+            Thread.sleep(50)
+        }
+        items.forEach { item ->
+            val e = Downloads.get(item.id)!!
+            assertEquals(DownloadStatus.Done, e.status, e.toString())
+            assertEquals("Good 720p", e.linkName)
+            assertContentEquals(video, File(e.file).readBytes())
+        }
+        assertEquals(2, maxRunning.get(), "two episodes should download at once")
+        assertEquals(listOf("e1", "e2"), asked.take(2).sorted()) // episode order
+        // Already queued or done: nothing new.
+        assertEquals(0, Downloads.startSeason("TestApi", "$base/show", "Show", null, emptyMap(), items))
     }
 }

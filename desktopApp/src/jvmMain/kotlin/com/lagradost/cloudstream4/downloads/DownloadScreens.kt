@@ -42,6 +42,25 @@ import com.lagradost.cloudstream4.ui.attempt
 import com.lagradost.cloudstream4.ui.short
 import java.io.File
 
+/**
+ * How season downloads find sources: every link the provider gives for an episode, plus an
+ * English subtitle if one is offered. Called once at startup.
+ */
+fun installSourceFinder() {
+    Downloads.sourceFinder = { apiName, data ->
+        val api = Providers.byName(apiName) ?: throw java.io.IOException("$apiName isn't installed")
+        val links = mutableListOf<ExtractorLink>()
+        val subs = mutableListOf<SubtitleFile>()
+        val lock = Any() // callbacks arrive from several threads at once
+        runCatching {
+            Providers.loadLinks(api, data, onSubtitle = { s -> synchronized(lock) { subs.add(s) } }) { l -> synchronized(lock) { links.add(l) } }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; if (links.isEmpty()) throw it }
+        synchronized(lock) {
+            links.distinctBy { it.url } to subs.firstOrNull { it.lang.startsWith("en", true) || it.lang.contains("English", true) }
+        }
+    }
+}
+
 /** What a download belongs to: the show (or movie) and its page. */
 data class DownloadShow(
     val apiName: String,
