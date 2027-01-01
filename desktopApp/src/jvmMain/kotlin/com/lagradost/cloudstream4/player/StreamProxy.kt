@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -44,6 +45,8 @@ object StreamProxy {
     private const val AHEAD = 32
     private const val BEHIND = 2
     private const val HLS_AHEAD = 6
+    /** A seek this far past a piece's received bytes fetches from the seek point instead. */
+    private const val SEEK_GAP = 128 * 1024
 
     private val sessions = ConcurrentHashMap<String, Session>()
 
@@ -123,61 +126,151 @@ object StreamProxy {
         abstract fun close()
     }
 
-    /** A direct file, read ahead in 1 MB pieces over [CONNECTIONS] connections. */
+    /**
+     * One 1 MB piece, filled as its bytes arrive so readers don't wait for the whole piece. [from]:
+     * where a seek landed inside it; bytes before that aren't fetched (valid range: from until filled).
+     */
+    private class Piece(val size: Int, val from: Int = 0) {
+        val data = ByteArray(size)
+        @Volatile var filled = from
+        @Volatile var error: Throwable? = null
+        private val lock = Object()
+
+        fun append(buf: ByteArray, n: Int) {
+            System.arraycopy(buf, 0, data, filled, n)
+            synchronized(lock) { filled += n; lock.notifyAll() }
+        }
+
+        fun fail(t: Throwable) = synchronized(lock) { error = t; lock.notifyAll() }
+
+        /** Waits until more than [have] bytes are in, or the piece failed; returns the fill level. */
+        fun awaitMore(have: Int): Int = synchronized(lock) {
+            val deadline = System.currentTimeMillis() + 60_000
+            while (filled <= have && error == null) {
+                val left = deadline - System.currentTimeMillis()
+                if (left <= 0) throw IOException("no data for 60 s")
+                lock.wait(left)
+            }
+            error?.let { throw IOException("piece failed", it) }
+            filled
+        }
+    }
+
+    /**
+     * A direct file, read ahead in 1 MB pieces over [CONNECTIONS] connections. The piece being
+     * watched is always fetched first and passed on as its bytes arrive, as a direct connection
+     * would; the other connections fill the pieces after it.
+     */
     private class FileSession(val url: String, val headers: Map<String, String>) : Session() {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        @OptIn(ExperimentalCoroutinesApi::class)
-        private val fetchers = Dispatchers.IO.limitedParallelism(CONNECTIONS)
-        private val chunks = ConcurrentHashMap<Int, Deferred<ByteArray>>()
+        private val pieces = ConcurrentHashMap<Int, Piece>()
+        private val claimed = ConcurrentHashMap.newKeySet<Int>()
         /** Piece each open libVLC connection is reading; read-ahead follows all of them. */
         private val readers = ConcurrentHashMap<Long, Int>()
+        private val wake = Object()
         @Volatile private var total = -1L
         @Volatile private var rangeOk: Boolean? = null
         @Volatile private var contentType = "application/octet-stream"
+        @Volatile private var started = false
 
         @Synchronized
         private fun probe() {
             if (rangeOk != null) return
-            client.newCall(request(url, headers, "bytes=0-0")).execute().use { r ->
-                val size = r.header("Content-Range")?.substringAfter('/')?.trim()?.toLongOrNull()
-                rangeOk = r.code == 206 && size != null && size > 0
-                if (rangeOk == true) total = size!!
-                r.header("Content-Type")?.takeIf { !it.startsWith("text/") }?.let { contentType = it }
-            }
+            // Any trouble checking the host: hand the link to libVLC directly, as without the proxy.
+            rangeOk = runCatching {
+                client.newCall(request(url, headers, "bytes=0-0")).execute().use { r ->
+                    val size = r.header("Content-Range")?.substringAfter('/')?.trim()?.toLongOrNull()
+                    r.header("Content-Type")?.takeIf { !it.startsWith("text/") }?.let { contentType = it }
+                    if (r.code == 206 && size != null && size > 0) { total = size; true } else false
+                }
+            }.getOrDefault(false)
         }
 
         private fun lastChunk() = ((total - 1) / CHUNK).toInt()
+        private fun sizeOf(i: Int) = (minOf(total, (i + 1L) * CHUNK) - i.toLong() * CHUNK).toInt()
+        private fun piece(i: Int) = pieces.computeIfAbsent(i) { Piece(sizeOf(i)) }
 
-        private fun chunk(i: Int): Deferred<ByteArray> = chunks.computeIfAbsent(i) {
-            scope.async(fetchers) { fetch(i) }
+        /** The piece for a reader starting at [off] inside it: fetched from there, not from its start. */
+        @Synchronized
+        private fun pieceFrom(i: Int, off: Int): Piece {
+            val p = pieces[i]
+            // Reuse it unless the seek landed before its data or far past what has arrived so far
+            // (waiting for the gap to fill would be slower than fetching from the seek point).
+            if (p != null && off >= p.from && (p.error == null) && off - p.filled < SEEK_GAP) return p
+            val fresh = Piece(sizeOf(i), off)
+            pieces[i] = fresh
+            claimed.remove(i) // a worker fetches it again, from [off]
+            synchronized(wake) { wake.notifyAll() }
+            return fresh
         }
 
-        private suspend fun fetch(i: Int): ByteArray {
+        @Synchronized
+        private fun startWorkers() {
+            if (started) return
+            started = true
+            repeat(CONNECTIONS) {
+                scope.launch {
+                    while (true) {
+                        val j = nextWanted()
+                        if (j == null) { synchronized(wake) { wake.wait(200) }; continue }
+                        fetch(j)
+                    }
+                }
+            }
+        }
+
+        /** The unclaimed piece nearest ahead of any reader: the one being watched comes first. */
+        @Synchronized
+        private fun nextWanted(): Int? {
+            val positions = readers.values.toSortedSet()
+            if (positions.isEmpty()) return null
+            for (p in positions) if (claimed.add(p)) return p
+            // Read further ahead only once the piece being watched is half in, so the first frames
+            // after a start or seek get the whole connection rather than a share of it.
+            if (positions.any { p -> (pieces[p]?.let { (it.filled - it.from) * 2 < it.size - it.from } ?: true) }) return null
+            for (d in 1..AHEAD) for (p in positions) {
+                val j = p + d
+                if (j <= lastChunk() && claimed.add(j)) return j
+            }
+            return null
+        }
+
+        /** Fills piece [i] from the source, resuming mid-piece after a dropped connection. */
+        private suspend fun fetch(i: Int) {
+            val p = piece(i)
             val start = i.toLong() * CHUNK
-            val end = minOf(total, start + CHUNK) - 1
             var last: Throwable? = null
             repeat(6) { attempt ->
+                if (pieces[i] !== p) return // dropped: nobody needs it any more
                 try {
-                    client.newCall(request(url, headers, "bytes=$start-$end")).execute().use { r ->
+                    val from = start + p.filled
+                    client.newCall(request(url, headers, "bytes=$from-${start + p.size - 1}")).execute().use { r ->
                         if (r.code != 206) throw IOException("HTTP ${r.code}")
-                        val bytes = r.body.bytes()
-                        if (bytes.size.toLong() != end - start + 1) throw IOException("short read ${bytes.size}")
-                        return bytes
+                        val input = r.body.byteStream()
+                        val buf = ByteArray(64 * 1024)
+                        while (p.filled < p.size) {
+                            if (pieces[i] !== p) return
+                            val n = input.read(buf, 0, minOf(buf.size, p.size - p.filled))
+                            if (n < 0) throw IOException("connection closed early")
+                            p.append(buf, n)
+                        }
                     }
+                    return
                 } catch (t: IOException) {
                     last = t
                     delay(500L * (attempt + 1))
                 }
             }
-            throw IOException("piece $i failed", last)
+            p.fail(last ?: IOException("piece $i failed"))
+            if (pieces.remove(i, p)) claimed.remove(i) // a later reader may try it again
         }
 
-        /** Starts pieces around every reader, nearest first, and drops ones no reader needs. */
-        private fun window() {
+        /** Drops pieces no reader needs, so memory stays around (readers x 34 MB). */
+        private fun evict() {
             val positions = readers.values.toList()
-            positions.sorted().forEach { p -> for (j in p..minOf(lastChunk(), p + AHEAD)) chunk(j) }
-            chunks.keys.filter { k -> positions.none { p -> k in (p - BEHIND)..(p + AHEAD) } }
-                .forEach { k -> chunks.remove(k)?.cancel() }
+            pieces.keys.filter { k -> positions.none { p -> k in (p - BEHIND)..(p + AHEAD) } }.forEach { k ->
+                pieces.remove(k); claimed.remove(k)
+            }
         }
 
         fun serve(ex: HttpExchange) {
@@ -205,25 +298,29 @@ object StreamProxy {
 
             val reader = Thread.currentThread().id
             val out = ex.responseBody
+            startWorkers()
             try {
                 var pos = from
                 while (pos <= to) {
                     val i = (pos / CHUNK).toInt()
-                    readers[reader] = i
-                    window()
-                    val data = runBlocking { chunk(i).await() }
-                    val off = (pos - i.toLong() * CHUNK).toInt()
-                    val n = minOf(data.size - off, (to - pos + 1).toInt())
-                    out.write(data, off, n)
-                    pos += n
+                    var off = (pos - i.toLong() * CHUNK).toInt()
+                    val p = pieceFrom(i, off)
+                    if (readers.put(reader, i) != i) { evict(); synchronized(wake) { wake.notifyAll() } }
+                    val end = minOf(p.size, (to - i.toLong() * CHUNK + 1).toInt())
+                    while (off < end) {
+                        val have = minOf(p.awaitMore(off), end)
+                        out.write(p.data, off, have - off)
+                        out.flush()
+                        pos += have - off
+                        off = have
+                    }
                 }
-                out.flush()
             } finally {
                 readers.remove(reader)
             }
         }
 
-        override fun close() { scope.cancel(); chunks.clear(); readers.clear() }
+        override fun close() { scope.cancel(); pieces.clear(); claimed.clear(); readers.clear() }
     }
 
     /** HLS: playlists rewritten to come through here; upcoming segments fetched in parallel. */

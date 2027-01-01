@@ -90,6 +90,28 @@ class StreamProxyTest {
         assertTrue(proxied * 2 < direct, "proxy ($proxied ms) should be at least 2x faster than one connection ($direct ms)")
     }
 
+    /** Milliseconds until the first 64 KB from [from] arrive, checking the bytes. */
+    private fun firstBytesMs(url: String, from: Int): Long {
+        val c = URI(url).toURL().openConnection() as HttpURLConnection
+        c.setRequestProperty("Range", "bytes=$from-")
+        val t = System.nanoTime()
+        val first = c.inputStream.use { input -> ByteArray(64 * 1024).also { buf -> var n = 0; while (n < buf.size) n += input.read(buf, n, buf.size - n) } }
+        val ms = (System.nanoTime() - t) / 1_000_000
+        assertContentEquals(video.copyOfRange(from, from + first.size), first)
+        return ms
+    }
+
+    @Test
+    fun aSeekStartsAboutAsFastAsADirectConnection() {
+        val url = proxyFor("/video.mp4", ExtractorLinkType.VIDEO)
+        firstBytesMs(url, 0) // playback start (and the proxy's one-time range check)
+        val direct = firstBytesMs("$base/video.mp4", 9_000_000)
+        val proxied = firstBytesMs(url, 12_000_000) // a seek during playback
+        println("first 64 KB after a seek: direct $direct ms, through the proxy $proxied ms")
+        // Waiting for a whole 1 MB piece would take 500+ ms at 2 MB/s.
+        assertTrue(proxied < direct + 150, "seek through the proxy took $proxied ms vs $direct ms direct")
+    }
+
     @Test
     fun rangeRequestsReturnExactBytes() {
         val url = proxyFor("/video.mp4", ExtractorLinkType.VIDEO)
