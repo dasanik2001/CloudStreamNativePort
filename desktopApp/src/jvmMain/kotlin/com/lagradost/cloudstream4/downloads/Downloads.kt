@@ -15,6 +15,7 @@ import com.lagradost.cloudstream3.utils.M3u8Helper2
 import com.lagradost.cloudstream4.plugins.DesktopPlugins
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -109,6 +110,8 @@ object Downloads {
         ?: DesktopPlugins.root.resolve("downloads.json")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<String, Job>()
+    /** Cancelled jobs still unwinding (closing open file streams); resumed jobs wait for them first. */
+    private val stopping = ConcurrentHashMap<String, List<Job>>()
     private val lock = Any()
     private var lastFlush = 0L
 
@@ -156,7 +159,8 @@ object Downloads {
 
     fun pause(id: String) {
         update(id, force = true) { if (it.status == DownloadStatus.Downloading || it.status == DownloadStatus.Queued) it.copy(status = DownloadStatus.Paused) else it }
-        jobs.remove(id)?.cancel()
+        cancelJob(id)
+        speeds.remove(id)
         pump()
     }
 
@@ -167,14 +171,41 @@ object Downloads {
 
     /** Stops the download and deletes its files. */
     fun delete(id: String) {
-        jobs.remove(id)?.cancel()
+        val stopped = cancelJob(id)
         val e = synchronized(lock) { entries.firstOrNull { it.id == id }?.also { entries.remove(it) } } ?: return
         speeds.remove(id)
-        File(e.file).delete()
-        e.subtitleFile?.let { File(it).delete() }
-        File(e.file).parentFile?.takeIf { it.isDirectory && it.list().isNullOrEmpty() }?.delete()
+        deleteFiles(e)
+        // On Windows, deleting an open file fails while the cancelled job is still closing its
+        // stream; wait for unwinding jobs and retry cleanup if no new entry reused the path.
+        val pending = (stopping[id].orEmpty() + listOfNotNull(stopped)).distinct()
+        if (pending.isNotEmpty()) {
+            scope.launch {
+                pending.forEach { runCatching { it.join() } }
+                deleteFiles(e)
+            }
+        }
         flush(force = true)
         pump()
+    }
+
+    private fun cancelJob(id: String): Job? {
+        val job = jobs.remove(id) ?: return null
+        stopping.merge(id, listOf(job)) { old, add -> old + add }
+        job.invokeOnCompletion {
+            stopping.compute(id) { _, list -> list?.filterNot { it === job }?.takeIf { it.isNotEmpty() } }
+        }
+        job.cancel()
+        return job
+    }
+
+    private fun deleteFiles(e: DownloadEntry) {
+        val fileOwned = synchronized(lock) { entries.any { it.file == e.file } }
+        if (!fileOwned) File(e.file).delete()
+        e.subtitleFile?.let { sub ->
+            val subOwned = synchronized(lock) { entries.any { it.subtitleFile == sub } }
+            if (!subOwned) File(sub).delete()
+        }
+        File(e.file).parentFile?.takeIf { it.isDirectory && it.list().isNullOrEmpty() }?.delete()
     }
 
     @Synchronized
@@ -184,11 +215,19 @@ object Downloads {
             if (jobs.size >= MAX_ACTIVE) break
             if (jobs.containsKey(e.id)) continue
             update(e.id, force = true) { it.copy(status = DownloadStatus.Downloading) }
-            jobs[e.id] = scope.launch {
+            val previous = stopping[e.id].orEmpty()
+            lateinit var job: Job
+            job = scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    downloadSubtitle(e)
-                    if (e.isHls) downloadHls(e.id) else downloadFile(e.id)
-                    update(e.id, force = true) { it.copy(status = DownloadStatus.Done, error = null) }
+                    previous.forEach { it.join() }
+                    coroutineContext.ensureActive()
+                    val current = get(e.id) ?: return@launch
+                    if (current.status != DownloadStatus.Downloading) return@launch
+                    downloadSubtitle(current)
+                    if (current.isHls) downloadHls(current.id) else downloadFile(current.id)
+                    update(current.id, force = true) {
+                        if (it.status == DownloadStatus.Downloading) it.copy(status = DownloadStatus.Done, error = null) else it
+                    }
                 } catch (c: CancellationException) {
                     throw c
                 } catch (t: Throwable) {
@@ -197,11 +236,13 @@ object Downloads {
                         update(e.id, force = true) { it.copy(status = DownloadStatus.Failed, error = t.message ?: t.javaClass.simpleName) }
                     }
                 } finally {
-                    jobs.remove(e.id)
-                    speeds.remove(e.id)
+                    // Only untrack if this job wasn't already replaced by a resumed/restarted one.
+                    if (jobs.remove(e.id, job)) speeds.remove(e.id)
                     pump()
                 }
             }
+            jobs[e.id] = job
+            job.start()
         }
     }
 

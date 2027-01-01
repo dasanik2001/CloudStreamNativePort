@@ -12,6 +12,8 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Real downloads against a local server: resume after a dropped connection, HLS order, error pages. */
@@ -33,6 +35,26 @@ class DownloadsTest {
 
     @BeforeTest fun start() {
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = java.util.concurrent.Executors.newCachedThreadPool()
+        server.createContext("/slow.mp4") { ex ->
+            val from = ex.requestHeaders.getFirst("Range")?.removePrefix("bytes=")?.substringBefore('-')?.toInt() ?: 0
+            ex.responseHeaders.add("Content-Type", "video/mp4")
+            if (from > 0) ex.responseHeaders.add("Content-Range", "bytes $from-${video.size - 1}/${video.size}")
+            ex.sendResponseHeaders(if (from > 0) 206 else 200, (video.size - from).toLong())
+            // Stream in small chunks with pauses so the download stays actively open while we pause/delete it.
+            var pos = from
+            val step = 256 * 1024
+            runCatching {
+                while (pos < video.size) {
+                    val n = minOf(step, video.size - pos)
+                    ex.responseBody.write(video, pos, n)
+                    ex.responseBody.flush()
+                    pos += n
+                    Thread.sleep(25)
+                }
+            }
+            ex.close()
+        }
         server.createContext("/video.mp4") { ex ->
             val from = ex.requestHeaders.getFirst("Range")?.removePrefix("bytes=")?.substringBefore('-')?.toInt() ?: 0
             ex.responseHeaders.add("Content-Type", "video/mp4")
@@ -105,5 +127,55 @@ class DownloadsTest {
         assertEquals("S1 E2_ Who_ What_", Downloads.safeName("S1 E2: Who? What*"))
         assertEquals("mkv", Downloads.videoExtension("https://x/a/file.MKV?token=1"))
         assertEquals("mp4", Downloads.videoExtension("https://x/stream/12345"))
+    }
+
+    @Test
+    fun deletingAnActiveDownloadRemovesItsPartialFile() {
+        val link = runBlocking { newExtractorLink("Test", "Test source", "$base/slow.mp4", ExtractorLinkType.VIDEO) }
+        Downloads.start("ep-del", "TestApi", "$base/show", "Test Show", "Test Show · ep-del", "ep-del", null, emptyMap(), link, null)
+        val file = File(Downloads.get("ep-del")!!.file)
+        val writeDeadline = System.currentTimeMillis() + 10_000
+        while ((!file.exists() || file.length() == 0L) && System.currentTimeMillis() < writeDeadline) Thread.sleep(25)
+        assertTrue(file.exists() && file.length() > 0L, "download should have created a partial file before delete")
+
+        Downloads.delete("ep-del")
+        assertNull(Downloads.get("ep-del"))
+
+        val deleteDeadline = System.currentTimeMillis() + 10_000
+        while (file.exists() && System.currentTimeMillis() < deleteDeadline) Thread.sleep(50)
+        assertFalse(file.exists(), "partial file should be deleted even when cancelled mid-stream: $file")
+    }
+
+    @Test
+    fun rapidPauseAndResumeKeepsJobTrackedAndFileIntact() {
+        val link = runBlocking { newExtractorLink("Test", "Test source", "$base/slow.mp4", ExtractorLinkType.VIDEO) }
+        Downloads.start("ep-pr", "TestApi", "$base/show", "Test Show", "Test Show · ep-pr", "ep-pr", null, emptyMap(), link, null)
+        val file = File(Downloads.get("ep-pr")!!.file)
+        val startDeadline = System.currentTimeMillis() + 10_000
+        while ((!file.exists() || file.length() == 0L) && System.currentTimeMillis() < startDeadline) Thread.sleep(25)
+
+        // Immediately pause and resume while the first coroutine is unwinding, then pause again
+        // to confirm the resumed job is still tracked and controllable.
+        Downloads.pause("ep-pr")
+        Downloads.resume("ep-pr")
+        Thread.sleep(150)
+        Downloads.pause("ep-pr")
+        assertEquals(DownloadStatus.Paused, Downloads.get("ep-pr")?.status)
+        val sizeWhenPaused = file.length()
+        Thread.sleep(400)
+        assertEquals(DownloadStatus.Paused, Downloads.get("ep-pr")?.status)
+        assertTrue(file.length() - sizeWhenPaused <= 512 * 1024, "paused download should stop writing")
+
+        // Resume to completion and verify the bytes are completely intact.
+        Downloads.resume("ep-pr")
+        val doneDeadline = System.currentTimeMillis() + 60_000
+        while (System.currentTimeMillis() < doneDeadline) {
+            val e = Downloads.get("ep-pr")!!
+            if (e.status == DownloadStatus.Done || e.status == DownloadStatus.Failed) break
+            Thread.sleep(100)
+        }
+        val final = Downloads.get("ep-pr")!!
+        assertEquals(DownloadStatus.Done, final.status, final.error)
+        assertContentEquals(video, file.readBytes())
     }
 }
