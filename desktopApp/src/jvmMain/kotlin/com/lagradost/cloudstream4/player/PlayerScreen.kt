@@ -128,11 +128,13 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
     var sourceFilter by remember(item) { mutableIntStateOf(PlayerSettings.preferredResolution) }
     var seekPreview by remember { mutableStateOf<Float?>(null) }
     val progressKey = WatchProgress.key(api.name, item.data)
+    val progress = remember { EpisodeProgressTracker() }
 
     fun flash(text: String) { toast = text; lastMove = System.currentTimeMillis() }
 
     fun play(link: ExtractorLink, keepPosition: Boolean) {
         val at = if (keepPosition) vlc.timeMs else WatchProgress.resumeAt(progressKey)
+        progress.switchTo(progressKey, item.title, show, vlc.timeMs, vlc.lengthMs)
         current = link
         val headers = link.headers + (if (link.referer.isNotBlank()) mapOf("Referer" to link.referer) else emptyMap())
         vlc.open(
@@ -170,7 +172,7 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
     }
 
     fun close() {
-        if (vlc.lengthMs > 0) WatchProgress.save(progressKey, vlc.timeMs, vlc.lengthMs, item.title, show)
+        progress.save(vlc.timeMs, vlc.lengthMs)
         if (window?.placement == WindowPlacement.Fullscreen) window.placement = WindowPlacement.Floating
         onClose()
     }
@@ -206,7 +208,7 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
         while (true) {
             delay(1000)
             if (vlc.checkSeekStall()) flash("Source stalled after seeking, reconnecting…")
-            if (vlc.isPlaying && vlc.timeMs / 1000 % 5 == 0L) WatchProgress.save(progressKey, vlc.timeMs, vlc.lengthMs, item.title, show)
+            if (vlc.isPlaying && vlc.timeMs / 1000 % 5 == 0L) progress.save(vlc.timeMs, vlc.lengthMs)
             if (vlc.isPlaying && panel == Panel.None && System.currentTimeMillis() - lastMove > 3000) showControls = false
             if (toast != null && System.currentTimeMillis() - lastMove > 2500) toast = null
         }
@@ -223,12 +225,13 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
     }
     LaunchedEffect(vlc.ended) {
         if (vlc.ended) {
-            WatchProgress.save(progressKey, vlc.lengthMs, vlc.lengthMs, item.title, show)
-            if (index + 1 < items.size) { index++; flash("Next: ${items[index].title}") }
+            progress.save(vlc.lengthMs, vlc.lengthMs)
+            // The old video can end while the next episode's sources are still loading.
+            if (progress.currentKey == progressKey && index + 1 < items.size) { index++; flash("Next: ${items[index].title}") }
         }
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    DisposableEffect(Unit) { onDispose { if (vlc.lengthMs > 0) WatchProgress.save(progressKey, vlc.timeMs, vlc.lengthMs, item.title, show); vlc.release() } }
+    DisposableEffect(Unit) { onDispose { progress.save(vlc.timeMs, vlc.lengthMs); vlc.release() } }
 
     Box(
         Modifier.fillMaxSize().background(Color.Black)
