@@ -268,7 +268,8 @@ private fun LinksDialog(api: MainAPI, item: Playable, onDismiss: () -> Unit) {
 
     LaunchedEffect(item) {
         attempt {
-            Providers.loadLinks(api, item.data, onSubtitle = { s -> subs.add(s) }) { l -> links.add(l) }
+            val lock = Any() // callbacks arrive from several threads at once
+            Providers.loadLinks(api, item.data, onSubtitle = { s -> synchronized(lock) { subs.add(s) } }) { l -> synchronized(lock) { links.add(l) } }
         }.onFailure { error = it.short() }
         done = true
     }

@@ -180,8 +180,11 @@ fun PlayerScreen(api: MainAPI, items: List<Playable>, startIndex: Int, show: Wat
     LaunchedEffect(item) {
         val job = launch {
             com.lagradost.cloudstream4.ui.attempt {
-                Providers.loadLinks(api, item.data, onSubtitle = { s -> if (subs.none { it.url == s.url }) subs.add(s) }) { l ->
-                    if (links.none { it.url == l.url }) links.add(l) // extensions often list the same file more than once
+                // Extensions report from several threads at once; checking and adding under one lock
+                // stops a "ConcurrentModificationException" crash (seen with CineStream on Next).
+                val lock = Any()
+                Providers.loadLinks(api, item.data, onSubtitle = { s -> synchronized(lock) { if (subs.none { it.url == s.url }) subs.add(s) } }) { l ->
+                    synchronized(lock) { if (links.none { it.url == l.url }) links.add(l) } // extensions often list the same file more than once
                 }
             }.onFailure { linksError = it.short() }
             linksDone = true
